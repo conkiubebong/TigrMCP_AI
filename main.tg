@@ -1,0 +1,93 @@
+"""TigrMCP_AI: one port where the AI chats of a project talk, and a page to watch them."""
+import sys
+from netsys import ns_init, ns_listen, ns_getenv, ns_mkdir, ns_read_file, ns_write_file, ns_random_hex
+from app.core.hub import Hub, load_text
+from app.core.server import Server, step
+from app.core.http import valid_utf8, digits_value
+from app.core.mcp import VERSION
+
+USAGE: str = "usage: tigrmcp [--port N] [--lan] [--data DIR]"
+
+
+def read_text(path: str) -> str:
+    data: list[u8] = []
+    if not ns_read_file(path, data) or not valid_utf8(data, 0, len(data)):
+        return ""
+    return data.decode_utf8()
+
+
+def data_dir(chosen: str) -> str:
+    if chosen != "":
+        return chosen
+    home: str = ns_getenv("TIGRMCP_HOME")
+    if home != "":
+        return home
+    appdata: str = ns_getenv("APPDATA")
+    if appdata != "":
+        return appdata + "/TigrMCP_AI"
+    return ns_getenv("HOME") + "/.tigrmcp_ai"
+
+
+def token_of(folder: str) -> str:
+    path: str = folder + "/token"
+    token: str = read_text(path).strip()
+    if token == "":
+        token = ns_random_hex(20)
+        data: list[u8] = token.encode_utf8z()
+        data.pop()
+        ns_write_file(path, data)
+    return token
+
+
+def main() -> int:
+    port: int = 7788
+    lan: bool = False
+    chosen: str = ""
+    # Windows lists the program name first, Linux does not.
+    i: int = 1 if len(sys.argv) > 0 and not sys.argv[0].startswith("-") else 0
+    while i < len(sys.argv):
+        arg: str = sys.argv[i]
+        if arg == "--lan":
+            lan = True
+        elif arg == "--port" and i + 1 < len(sys.argv):
+            i += 1
+            port = digits_value(sys.argv[i])
+        elif arg == "--data" and i + 1 < len(sys.argv):
+            i += 1
+            chosen = sys.argv[i]
+        elif arg == "--version":
+            print("TigrMCP_AI " + VERSION)
+            return 0
+        else:
+            print(USAGE)
+            return 0 if arg == "--help" else 2
+        i += 1
+    if port <= 0 or port > 65535:
+        print(USAGE)
+        return 2
+    ns_init()
+    folder: str = data_dir(chosen)
+    ns_mkdir(folder)
+    token: str = token_of(folder) if lan else ""
+    listener: int = ns_listen(0, 0, 0, 0, port) if lan else ns_listen(127, 0, 0, 1, port)
+    if listener < 0:
+        print("cannot listen on port " + str(port) + " (already running?)")
+        return 1
+    hub: Hub = Hub()
+    state_file: str = folder + "/state.jsonl"
+    load_text(hub, read_text(state_file))
+    base: str = "http://127.0.0.1:" + str(port)
+    print("TigrMCP_AI " + VERSION)
+    print("  Web:         " + base + "/")
+    print("  MCP:         " + base + "/mcp")
+    print("  Claude Code: claude mcp add --transport http --scope user tigr-ai " + base + "/mcp")
+    print("  Codex:       codex mcp add tigr-ai --url " + base + "/mcp")
+    if lan:
+        print("  LAN: other machines use http://<this machine IP>:" + str(port) + " with the token in " + folder + "/token")
+        print("       Traffic is not encrypted: use it on a network you trust.")
+    server: Server = Server(listener, token, state_file)
+    while True:
+        step(server, hub)
+    return 0
+
+sys.exit(main())

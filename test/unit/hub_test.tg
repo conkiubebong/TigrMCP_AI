@@ -1,0 +1,100 @@
+"""The hub, the MCP calls and the HTTP parser, without sockets."""
+import sys
+from tigr_json import parse_object, JsonObject
+from app.core.hub import Hub, holders, save_text, load_text, snapshot, has_unread, agent_of_session
+from app.core.mcp import Reply, handle_rpc, wait_over, finish_wait
+from app.core.http import parse_request, Request, host_allowed, origin_allowed, private_ip, ipv4_value, valid_utf8, response
+from app.core.jsonw import js_str
+
+failures: list[str] = []
+
+
+def check(name: str, ok: bool) -> None:
+    if not ok:
+        failures.append(name)
+        print("FAIL " + name)
+
+
+def call(hub: Hub, session: str, tool: str, args: str, now: int) -> Reply:
+    body: str = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"" + tool + "\",\"arguments\":" + args + "}}"
+    return handle_rpc(hub, body, session, "fresh", now)
+
+
+def has(reply: Reply, part: str) -> bool:
+    return reply.body.find(part) >= 0
+
+
+def bytes_of(text: str) -> list[u8]:
+    out: list[u8] = text.encode_utf8z()
+    out.pop()
+    return out
+
+
+def main() -> int:
+    hub: Hub = Hub()
+    now: int = 1000000
+    start: Reply = handle_rpc(hub, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}", "", "s-new", now)
+    check("initialize echoes version", has(start, "2025-03-26") and start.session == "s-new")
+    note: Reply = handle_rpc(hub, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", "s1", "x", now)
+    check("notification is accepted", note.status == 202 and note.body == "")
+    check("bad json", handle_rpc(hub, "{", "s1", "x", now).status == 400)
+    listed: Reply = handle_rpc(hub, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", "s1", "x", now)
+    check("tools listed", has(listed, "\"who_has\"") and has(listed, "\"inbox\""))
+    check("hello first", has(call(hub, "s1", "status", "{}", now), "Call hello first"))
+
+    call(hub, "s1", "hello", "{\"project\":\"demo\",\"name\":\"Claude UI\",\"client\":\"claude-code\"}", now)
+    call(hub, "s2", "hello", "{\"project\":\"demo\",\"name\":\"Codex API\",\"client\":\"codex\"}", now)
+    check("ids from names", agent_of_session(hub, "s1") == "claude-ui" and agent_of_session(hub, "s2") == "codex-api")
+
+    check("claim", has(call(hub, "s1", "claim", "{\"paths\":[\"src\\\\ui/\"],\"note\":\"giao diện 😀\"}", now), "Claimed src/ui"))
+    check("overlap refused", has(call(hub, "s2", "claim", "{\"paths\":[\"src/ui/button.tg\"]}", now), "NOT claimed"))
+    check("parent refused", has(call(hub, "s2", "claim", "{\"paths\":[\".\"]}", now), "NOT claimed"))
+    check("sibling free", has(call(hub, "s2", "claim", "{\"paths\":[\"src/uikit\"]}", now), "Claimed src/uikit"))
+    check("who_has", len(holders(hub, "", "src/ui/a.tg")) == 1)
+
+    asked: Reply = call(hub, "s2", "ask", "{\"to\":\"Claude UI\",\"text\":\"ai giữ src/ui?\",\"wait_seconds\":200}", now)
+    check("ask waits, bounded", asked.wait_for == "codex-api" and asked.wait_seconds == 50 and asked.body == "")
+    check("not answered yet", not wait_over(hub, "codex-api", asked.wait_question))
+    check("receiver has mail", has_unread(hub, "claude-ui"))
+    heard: Reply = call(hub, "s1", "inbox", "{}", now)
+    check("receiver reads it", has(heard, "question from codex-api") and has(heard, "ai giữ src/ui?"))
+    check("read once", not has_unread(hub, "claude-ui"))
+    call(hub, "s1", "say", "{\"to\":\"codex-api\",\"text\":\"mình giữ\"}", now)
+    check("answer without reply_to", wait_over(hub, "codex-api", asked.wait_question))
+    check("answer delivered", finish_wait(hub, "codex-api", asked.wait_question, "7").find("mình giữ") >= 0)
+
+    standby: Reply = call(hub, "s1", "inbox", "{\"wait_seconds\":30}", now)
+    check("stand by waits", standby.wait_for == "claude-ui" and standby.wait_question == 0)
+
+    check("task", has(call(hub, "s1", "task_create", "{\"title\":\"API\",\"to\":\"codex-api\"}", now), "task #1"))
+    check("task seen with another answer", has(call(hub, "s2", "working", "{\"doing\":\"API\"}", now), "NEW MESSAGES"))
+    check("take", has(call(hub, "s2", "task_update", "{\"id\":1,\"status\":\"doing\"}", now), "now doing"))
+    check("taken once", has(call(hub, "s1", "task_update", "{\"id\":1,\"status\":\"doing\"}", now), "already taken"))
+    check("release", has(call(hub, "s1", "release", "{}", now), "Released 1"))
+
+    again: Hub = Hub()
+    load_text(again, save_text(hub) + "not json\n")
+    check("reload", len(again.agents) == 2 and len(again.claims) == 1 and len(again.tasks) == 1 and len(again.messages) == len(hub.messages))
+    check("reload keeps session", agent_of_session(again, "s2") == "codex-api")
+    check("snapshot is json", parse_object(snapshot(again, now), 8000000, 8).error_code == 0)
+    check("escaping", js_str("a\"b\\c\n\t" + chr(1)) == "\"a\\\"b\\\\c\\n\\t\\u0001\"")
+
+    ready: Request = parse_request(bytes_of("POST /mcp?x=1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\nContent-Length: 4\r\nMcp-Session-Id: abc\r\n\r\nđ{}"))
+    check("request", ready.state == 1 and ready.path == "/mcp" and ready.query == "x=1" and ready.session == "abc" and ready.body == "đ{}")
+    check("partial request", parse_request(bytes_of("POST /mcp HTTP/1.1\r\nContent-Length: 9\r\n\r\nab")).state == 0)
+    check("chunked refused", parse_request(bytes_of("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n")).state == -1)
+    check("huge refused", parse_request(bytes_of("POST / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n")).state == -1)
+    broken: list[u8] = [u8(195), u8(40)]
+    check("bad utf8", not valid_utf8(broken, 0, 2))
+    check("hosts", host_allowed("localhost:7788") and host_allowed("192.168.1.5:7788") and not host_allowed("evil.example") and not host_allowed("8.8.8.8"))
+    check("origins", origin_allowed("", "a") and origin_allowed("http://localhost:1", "localhost:1") and not origin_allowed("http://evil", "localhost:1"))
+    check("private", private_ip(ipv4_value("10.1.2.3")) and private_ip(ipv4_value("172.20.0.1")) and not private_ip(ipv4_value("172.32.0.1")))
+    check("response", len(response(200, "text/plain", "đ", "")) > 40)
+
+    if len(failures) > 0:
+        print(str(len(failures)) + " failed")
+        return 1
+    print("HUB-OK")
+    return 0
+
+sys.exit(main())

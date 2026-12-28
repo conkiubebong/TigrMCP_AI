@@ -1,0 +1,229 @@
+"""One thread, one poll loop: connections, held calls, the web API and saving."""
+import time
+from netsys import ns_listen, ns_accept, ns_recv, ns_send, ns_close, ns_poll, ns_random_hex, ns_write_file
+from tigr_json import parse_object, JsonObject
+from app.core.hub import Hub, find_agent, snapshot, save_text, post, add_task, drop_claims, resolve_agent, update_task
+from app.core.mcp import Reply, handle_rpc, finish_wait, wait_over
+from app.core.http import Request, parse_request, response, private_ip, host_allowed, origin_allowed
+from app.features.web_page import PAGE
+
+READ_TIMEOUT: int = 30
+MAX_CONNECTIONS: int = 200
+
+
+class Connection:
+    fd: int
+    ip: int
+    data: list[u8]
+    out: list[u8]
+    sent: int
+    since: int
+    waiting: str
+    question: int
+    deadline: int
+    request_id: str
+    closed: bool
+
+    def __init__(self, fd: int, ip: int, now: int) -> None:
+        self.fd = fd
+        self.ip = ip
+        self.data = []
+        self.out = []
+        self.sent = 0
+        self.since = now
+        self.waiting = ""
+        self.question = 0
+        self.deadline = 0
+        self.request_id = ""
+        self.closed = False
+
+
+class Server:
+    listener: int
+    token: str
+    state_file: str
+    connections: list[Connection]
+    saved: int
+    saved_at: int
+
+    def __init__(self, listener: int, token: str, state_file: str) -> None:
+        self.listener = listener
+        self.token = token
+        self.state_file = state_file
+        self.connections = []
+        self.saved = 0
+        self.saved_at = 0
+
+
+def clock() -> int:
+    return int(time.time())
+
+
+def authorised(server: Server, conn: Connection, request: Request) -> bool:
+    """This machine needs no token; other machines of the LAN do."""
+    if conn.ip >> 24 == 127:
+        return True
+    return server.token != "" and request.authorization == "Bearer " + server.token
+
+
+def web_post(hub: Hub, path: str, body: str, now: int) -> str:
+    """An action of the person at the web page; returns "" or what was wrong."""
+    o: JsonObject = parse_object(body)
+    project: str = o.text("project", "")
+    if o.error_code != 0 or project == "":
+        return "project missing"
+    to: str = o.text("to", "")
+    if to != "":
+        to = resolve_agent(hub, project, to)
+        if to == "":
+            return "no such agent"
+    if path == "/api/say":
+        text: str = o.text("text", "")
+        if text == "":
+            return "text missing"
+        post(hub, project, "user", to, "chat", text, o.integer("reply_to", 0), now)
+    elif path == "/api/task":
+        title: str = o.text("title", "")
+        if title == "":
+            return "title missing"
+        add_task(hub, project, title, o.text("detail", ""), "user", to, now)
+    elif path == "/api/task_update":
+        update_task(hub, o.integer("id", 0), o.text("status", ""), "", "user", now)
+    elif path == "/api/release":
+        if drop_claims(hub, project, o.text("path", ""), "") > 0:
+            post(hub, project, "user", "", "system", "Người dùng đã gỡ quyền giữ " + o.text("path", ""), 0, now)
+    else:
+        return "unknown action"
+    return ""
+
+
+def answer(server: Server, conn: Connection, status: int, kind: str, body: str, session: str) -> None:
+    conn.out = response(status, kind, body, session)
+    conn.sent = 0
+
+
+def serve(server: Server, hub: Hub, conn: Connection, request: Request) -> None:
+    now: int = clock()
+    if not host_allowed(request.host) or not origin_allowed(request.origin, request.host):
+        answer(server, conn, 403, "text/plain", "forbidden host or origin", "")
+        return
+    if request.method == "GET" and request.path == "/":
+        answer(server, conn, 200, "text/html; charset=utf-8", PAGE, "")
+        return
+    if not authorised(server, conn, request):
+        answer(server, conn, 401, "text/plain", "token needed", "")
+        return
+    if request.path == "/mcp":
+        if request.method == "DELETE":
+            answer(server, conn, 200, "text/plain", "", "")
+        elif request.method != "POST":
+            answer(server, conn, 405, "text/plain", "", "")
+        else:
+            session: str = request.session
+            fresh: str = ns_random_hex(16)
+            reply: Reply = handle_rpc(hub, request.body, session, fresh, now)
+            if reply.wait_for != "":
+                i: int = find_agent(hub, reply.wait_for)
+                hub.agents[i].waiting += 1
+                hub.revision += 1
+                conn.waiting = reply.wait_for
+                conn.question = reply.wait_question
+                conn.deadline = now + reply.wait_seconds
+                conn.request_id = reply.request_id
+            else:
+                answer(server, conn, reply.status, "application/json", reply.body, reply.session)
+        return
+    if request.path == "/api/state" and request.method == "GET":
+        answer(server, conn, 200, "application/json", snapshot(hub, now), "")
+        return
+    if request.method == "POST" and request.path.startswith("/api/"):
+        # A custom header: another site cannot send it without a preflight.
+        if request.web_flag != "1":
+            answer(server, conn, 403, "text/plain", "missing X-Tigr header", "")
+            return
+        problem: str = web_post(hub, request.path, request.body, now)
+        if problem == "":
+            answer(server, conn, 200, "application/json", "{\"ok\":true}", "")
+        else:
+            answer(server, conn, 400, "text/plain", problem, "")
+        return
+    answer(server, conn, 404, "text/plain", "not found", "")
+
+
+def stop_waiting(hub: Hub, conn: Connection) -> None:
+    i: int = find_agent(hub, conn.waiting)
+    if i >= 0:
+        hub.agents[i].waiting -= 1
+        hub.agents[i].seen = clock()
+        hub.agents[i].ready_until = clock() + 20
+        hub.revision += 1
+    conn.waiting = ""
+
+
+def release_held(server: Server, hub: Hub, conn: Connection) -> None:
+    """Answers a held call once there is news or its time is up."""
+    if conn.waiting == "":
+        return
+    if not wait_over(hub, conn.waiting, conn.question) and clock() < conn.deadline:
+        return
+    body: str = finish_wait(hub, conn.waiting, conn.question, conn.request_id)
+    stop_waiting(hub, conn)
+    answer(server, conn, 200, "application/json", body, "")
+
+
+def step(server: Server, hub: Hub) -> None:
+    fds: list[int] = [server.listener]
+    writes: list[bool] = [False]
+    for conn in server.connections:
+        fds.append(conn.fd)
+        writes.append(len(conn.out) > 0)
+    events: list[int] = ns_poll(fds, writes, 250)
+    now: int = clock()
+    count: int = len(server.connections)
+    for i in range(count):
+        bits: int = events[i + 1]
+        conn: Connection = server.connections[i]
+        if len(conn.out) > 0:
+            if bits & 2 != 0:
+                conn.sent += ns_send(conn.fd, conn.out, conn.sent)
+            if conn.sent >= len(conn.out) or bits & 4 != 0 or now - conn.since > READ_TIMEOUT + 60:
+                conn.closed = True
+        elif bits & 1 != 0:
+            got: int = ns_recv(conn.fd, conn.data)
+            if got <= 0:
+                conn.closed = True
+            elif conn.waiting == "":
+                request: Request = parse_request(conn.data)
+                if request.state == 1:
+                    conn.data = []
+                    serve(server, hub, conn, request)
+                elif request.state < 0:
+                    answer(server, conn, 400, "text/plain", "bad request", "")
+        elif bits & 4 != 0:
+            conn.closed = True
+        elif conn.waiting == "" and now - conn.since > READ_TIMEOUT:
+            conn.closed = True
+    for conn in server.connections:
+        if not conn.closed:
+            release_held(server, hub, conn)
+    if events[0] & 1 != 0:
+        accepted: list[int] = ns_accept(server.listener)
+        if accepted[0] >= 0:
+            if len(server.connections) >= MAX_CONNECTIONS or not private_ip(accepted[1]):
+                ns_close(accepted[0])
+            else:
+                server.connections.append(Connection(accepted[0], accepted[1], now))
+    k: int = len(server.connections) - 1
+    while k >= 0:
+        if server.connections[k].closed:
+            if server.connections[k].waiting != "":
+                stop_waiting(hub, server.connections[k])
+            ns_close(server.connections[k].fd)
+            server.connections.pop(k)
+        k -= 1
+    if hub.revision != server.saved and now != server.saved_at:
+        data: list[u8] = save_text(hub).encode_utf8z()
+        data.pop()
+        if ns_write_file(server.state_file, data):
+            server.saved = hub.revision
+        server.saved_at = now

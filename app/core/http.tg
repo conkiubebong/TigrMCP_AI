@@ -1,0 +1,216 @@
+"""Small HTTP/1.1 pieces: request parsing, responses and who may talk to the server."""
+
+MAX_HEADER: int = 16384
+MAX_BODY: int = 1048576
+
+
+class Request:
+    state: int
+    method: str
+    path: str
+    query: str
+    host: str
+    origin: str
+    authorization: str
+    session: str
+    web_flag: str
+    body: str
+
+    def __init__(self) -> None:
+        self.state = 0
+        self.method = ""
+        self.path = ""
+        self.query = ""
+        self.host = ""
+        self.origin = ""
+        self.authorization = ""
+        self.session = ""
+        self.web_flag = ""
+        self.body = ""
+
+
+def valid_utf8(data: list[u8], start: int, end: int) -> bool:
+    i: int = start
+    while i < end:
+        c: int = int(data[i])
+        need: int = 0
+        low: int = 128
+        high: int = 191
+        if c < 128:
+            i += 1
+            continue
+        if c >= 194 and c <= 223:
+            need = 1
+        elif c >= 224 and c <= 239:
+            need = 2
+            if c == 224:
+                low = 160
+            if c == 237:
+                high = 159
+        elif c >= 240 and c <= 244:
+            need = 3
+            if c == 240:
+                low = 144
+            if c == 244:
+                high = 143
+        else:
+            return False
+        if i + need >= end:
+            return False
+        for k in range(need):
+            next_byte: int = int(data[i + 1 + k])
+            if next_byte < (low if k == 0 else 128) or next_byte > (high if k == 0 else 191):
+                return False
+        i += need + 1
+    return True
+
+
+def header_end(data: list[u8]) -> int:
+    i: int = 3
+    while i < len(data) and i < MAX_HEADER:
+        if int(data[i]) == 10 and int(data[i - 1]) == 13 and int(data[i - 2]) == 10 and int(data[i - 3]) == 13:
+            return i + 1
+        i += 1
+    return -1
+
+
+def digits_value(text: str) -> int:
+    if text == "" or len(text) > 9:
+        return -1
+    value: int = 0
+    for ch in text:
+        if ch < "0" or ch > "9":
+            return -1
+        value = value * 10 + ord(ch) - 48
+    return value
+
+
+def parse_request(data: list[u8]) -> Request:
+    """state: 0 more bytes needed, 1 complete, -1 refused."""
+    request: Request = Request()
+    end: int = header_end(data)
+    if end < 0:
+        if len(data) >= MAX_HEADER:
+            request.state = -1
+        return request
+    if not valid_utf8(data, 0, end):
+        request.state = -1
+        return request
+    head: list[u8] = data[0:end]
+    lines: list[str] = head.decode_utf8().split("\r\n")
+    first: list[str] = lines[0].split(" ")
+    if len(first) != 3:
+        request.state = -1
+        return request
+    request.method = first[0]
+    target: str = first[1]
+    mark: int = target.find("?")
+    if mark >= 0:
+        request.path = target[0:mark]
+        request.query = target[mark + 1:len(target)]
+    else:
+        request.path = target
+    length: int = 0
+    for i in range(1, len(lines)):
+        line: str = lines[i]
+        colon: int = line.find(":")
+        if colon <= 0:
+            continue
+        name: str = line[0:colon].lower()
+        value: str = line[colon + 1:len(line)].strip()
+        if name == "content-length":
+            length = digits_value(value)
+        elif name == "transfer-encoding":
+            request.state = -1
+            return request
+        elif name == "host":
+            request.host = value
+        elif name == "origin":
+            request.origin = value
+        elif name == "authorization":
+            request.authorization = value
+        elif name == "mcp-session-id":
+            request.session = value
+        elif name == "x-tigr":
+            request.web_flag = value
+    if length < 0 or length > MAX_BODY:
+        request.state = -1
+        return request
+    if len(data) < end + length:
+        return request
+    if not valid_utf8(data, end, end + length):
+        request.state = -1
+        return request
+    body: list[u8] = data[end:end + length]
+    request.body = body.decode_utf8()
+    request.state = 1
+    return request
+
+
+def private_ip(ip: int) -> bool:
+    """Loopback, RFC 1918 and link-local addresses."""
+    a: int = ip >> 24
+    b: int = (ip >> 16) & 255
+    if a == 127 or a == 10:
+        return True
+    if a == 192 and b == 168:
+        return True
+    if a == 172 and b >= 16 and b <= 31:
+        return True
+    return a == 169 and b == 254
+
+
+def ipv4_value(text: str) -> int:
+    parts: list[str] = text.split(".")
+    if len(parts) != 4:
+        return -1
+    value: int = 0
+    for part in parts:
+        number: int = digits_value(part)
+        if number < 0 or number > 255:
+            return -1
+        value = value * 256 + number
+    return value
+
+
+def host_allowed(host: str) -> bool:
+    """A page of another site whose name points here (DNS rebinding) is refused."""
+    name: str = host
+    colon: int = name.find(":")
+    if colon >= 0:
+        name = name[0:colon]
+    if name.lower() == "localhost":
+        return True
+    ip: int = ipv4_value(name)
+    return ip >= 0 and private_ip(ip)
+
+
+def origin_allowed(origin: str, host: str) -> bool:
+    return origin == "" or origin == "http://" + host
+
+
+def response(status: int, kind: str, body: str, session: str) -> list[u8]:
+    reason: str = "OK"
+    if status == 202:
+        reason = "Accepted"
+    elif status == 400:
+        reason = "Bad Request"
+    elif status == 401:
+        reason = "Unauthorized"
+    elif status == 403:
+        reason = "Forbidden"
+    elif status == 404:
+        reason = "Not Found"
+    elif status == 405:
+        reason = "Method Not Allowed"
+    payload: list[u8] = body.encode_utf8z()
+    payload.pop()
+    head: str = "HTTP/1.1 " + str(status) + " " + reason + "\r\nContent-Type: " + kind + "\r\nContent-Length: " + str(len(payload)) + "\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n"
+    if session != "":
+        head += "Mcp-Session-Id: " + session + "\r\n"
+    head += "\r\n"
+    out: list[u8] = head.encode_utf8z()
+    out.pop()
+    for byte in payload:
+        out.append(byte)
+    return out

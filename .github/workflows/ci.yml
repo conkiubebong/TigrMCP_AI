@@ -1,0 +1,87 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  DAOMAI_VERSION: v0.2.56
+  JSON_VERSION: v0.4.5
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, asset: windows-x64-embeddable.zip, platform: windows, name: windows-x64, exe: .exe }
+          - { os: ubuntu-latest, asset: linux-x64.tar.gz, platform: linux, name: linux-x64, exe: "" }
+          - { os: macos-latest, asset: macos-arm64.tar.gz, platform: macos, name: macos-arm64, exe: "" }
+          - { os: macos-15-intel, asset: macos-x64.tar.gz, platform: macos, name: macos-x64, exe: "" }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the compiler and tigr_json
+        run: |
+          mkdir -p "$RUNNER_TEMP/tc" modules work
+          cd "$RUNNER_TEMP/tc"
+          curl -sSfLO "https://github.com/conkiubebong/Tigr/releases/download/$DAOMAI_VERSION/tigr-$DAOMAI_VERSION-${{ matrix.asset }}"
+          curl -sSfLO "https://github.com/conkiubebong/Tigr/releases/download/$DAOMAI_VERSION/SHA256SUMS"
+          grep "tigr-$DAOMAI_VERSION-${{ matrix.asset }}" SHA256SUMS > sum
+          if command -v sha256sum >/dev/null; then sha256sum -c sum; else shasum -a 256 -c sum; fi
+          case "${{ matrix.asset }}" in
+            *.zip) unzip -q ./*.zip -d out ;;
+            *) mkdir out && tar -xzf ./*.tar.gz -C out ;;
+          esac
+          found=$(find "$PWD/out" -type f \( -name daomai -o -name daomai.exe \) | head -1)
+          echo "DAOMAI=$found" >> "$GITHUB_ENV"
+          cd "$GITHUB_WORKSPACE/modules"
+          curl -sSfL -o j.zip "https://github.com/conkiubebong/tigr_json/releases/download/$JSON_VERSION/tigr_json-$JSON_VERSION.zip"
+          unzip -q j.zip -d tigr_json && rm j.zip
+          find . -name __init__.tg
+      - name: Test
+        run: |
+          chmod +x "$DAOMAI" || true
+          json=$(dirname "$(dirname "$(find modules -path '*tigr_json/__init__.tg' | head -1)")")
+          echo "JSON_PATH=$json" >> "$GITHUB_ENV"
+          "$DAOMAI" build test/unit/hub_test.tg --path . --path "$json" -o work/hub_test${{ matrix.exe }}
+          ./work/hub_test${{ matrix.exe }}
+          "$DAOMAI" build test/unit/leak_test.tg --path . --path "$json" --mem-stats -o work/leak_test${{ matrix.exe }}
+          for n in 1000 4000; do ./work/leak_test${{ matrix.exe }} $n 2>&1 | tee work/leak$n.txt; done
+          a=$(grep -o 'live=[0-9]*' work/leak1000.txt); b=$(grep -o 'live=[0-9]*' work/leak4000.txt)
+          test -n "$a" && test "$a" = "$b"
+      - name: Build
+        run: |
+          "$DAOMAI" build main.tg --path . --path app/platform/${{ matrix.platform }} --path "$JSON_PATH" -o work/tigrmcp${{ matrix.exe }}
+      - name: Smoke test a running server
+        run: bash test/smoke.sh work/tigrmcp${{ matrix.exe }}
+      - name: Package
+        run: |
+          cp work/tigrmcp${{ matrix.exe }} README.md LICENSE work/
+          cd work
+          if [ "${{ matrix.platform }}" = windows ]; then
+            7z a tigrmcp-${{ matrix.name }}.zip tigrmcp.exe README.md LICENSE >/dev/null
+          else
+            tar -czf tigrmcp-${{ matrix.name }}.tar.gz tigrmcp README.md LICENSE
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tigrmcp-${{ matrix.name }}
+          path: |
+            work/tigrmcp-*.zip
+            work/tigrmcp-*.tar.gz
+      - name: Publish on a tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "TigrMCP_AI $GITHUB_REF_NAME" --generate-notes || true
+          gh release upload "$GITHUB_REF_NAME" work/tigrmcp-*.zip work/tigrmcp-*.tar.gz --clobber 2>/dev/null || gh release upload "$GITHUB_REF_NAME" work/tigrmcp-${{ matrix.name }}.* --clobber

@@ -1,0 +1,239 @@
+"""The dashboard: one page, no outside files. Its script has no backslashes, so the text needs no escaping."""
+
+PAGE: str = """<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TigrMCP AI</title>
+<style>
+:root{--bg:#0f1117;--card:#181b24;--line:#272b38;--text:#e8eaf0;--dim:#8b91a3;--accent:#ff5a5f;--ok:#2ecc71;--busy:#f5a623}
+@media (prefers-color-scheme: light){:root{--bg:#f5f6f8;--card:#fff;--line:#e3e5ea;--text:#1b1e27;--dim:#6b7183}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,"Segoe UI",sans-serif}
+header{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:12px 20px;border-bottom:1px solid var(--line)}
+h1{font-size:18px;margin:0 12px 0 0}h1 b{color:var(--accent)}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:22px 0 10px}
+button,select,input,textarea{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 12px}
+button{cursor:pointer}button.on,button.go{background:var(--accent);border-color:var(--accent);color:#fff}
+main{max-width:1100px;margin:0 auto;padding:12px 20px 40px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-width:0;overflow-wrap:anywhere}
+.dim{color:var(--dim)}
+.row{display:flex;gap:10px;align-items:center}
+.av{flex:none;width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;color:#fff;position:relative}
+.av.ready{animation:breathe 2.2s ease-in-out infinite}
+.av.talk::after{content:"";position:absolute;inset:-5px;border-radius:50%;border:2px solid var(--accent);animation:ring .9s ease-out 3}
+.av.offline{filter:grayscale(1);opacity:.45}
+.pill{display:inline-block;border-radius:99px;padding:0 9px;font-size:12px;border:1px solid var(--line)}
+.pill.ready{color:var(--ok);border-color:var(--ok)}.pill.busy{color:var(--busy);border-color:var(--busy)}
+@keyframes breathe{0%,100%{box-shadow:0 0 0 0 rgba(46,204,113,.55)}50%{box-shadow:0 0 0 8px rgba(46,204,113,0)}}
+@keyframes ring{from{transform:scale(.85);opacity:1}to{transform:scale(1.45);opacity:0}}
+@keyframes pop{from{opacity:0;transform:translateY(14px) scale(.9)}to{opacity:1;transform:none}}
+@keyframes dot{0%,80%,100%{transform:translateY(0);opacity:.35}40%{transform:translateY(-6px);opacity:1}}
+#stage{position:relative;height:250px;margin-bottom:12px;overflow:hidden}
+.seat{position:absolute;transform:translate(-50%,-50%);text-align:center;font-size:12px;width:110px}
+.seat .av{margin:0 auto 2px;width:46px;height:46px}
+.fly{position:absolute;transform:translate(-50%,-50%);font-size:22px;pointer-events:none;transition:left 1s ease-in-out,top 1s ease-in-out}
+#chat{height:52vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding:4px}
+.msg{display:flex;gap:10px;max-width:82%}
+.msg.new{animation:pop .45s cubic-bezier(.2,1.4,.4,1) both}
+.msg.mine{align-self:flex-end;flex-direction:row-reverse}
+.bubble{background:var(--card);border:1px solid var(--line);border-radius:4px 14px 14px 14px;padding:8px 12px;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+.mine .bubble{border-radius:14px 4px 14px 14px;border-color:var(--accent)}
+.bubble.question{border-left:4px solid var(--busy)}.bubble.answer{border-left:4px solid var(--ok)}.bubble.task{border-left:4px solid var(--accent)}
+.who{font-size:12px;color:var(--dim)}
+.typing span{display:inline-block;width:7px;height:7px;margin:0 2px;border-radius:50%;background:var(--dim);animation:dot 1.1s infinite}
+.typing span:nth-child(2){animation-delay:.15s}.typing span:nth-child(3){animation-delay:.3s}
+form{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}form .wide{flex:1;min-width:180px}
+.board{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.log{font:12px/1.7 ui-monospace,Consolas,monospace;overflow-x:auto}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+<h1>Tigr<b>MCP</b> AI</h1>
+<button data-tab="over">Tổng quan</button>
+<button data-tab="talk">Trò chuyện</button>
+<button data-tab="work">Công việc</button>
+<button data-tab="log">Log</button>
+<select id="project"></select>
+<span id="state" class="dim"></span>
+</header>
+<main>
+<section id="over"></section>
+<section id="talk" hidden>
+<div id="stage" class="card"></div>
+<div id="chat"></div>
+<form id="sayform"><select id="sayto"></select><input id="saytext" class="wide" placeholder="Nhắn cho các AI..." autocomplete="off"><button class="go">Gửi</button></form>
+</section>
+<section id="work" hidden>
+<form id="taskform"><select id="taskto"></select><input id="tasktitle" class="wide" placeholder="Tên công việc"><input id="taskdetail" class="wide" placeholder="Mô tả, cách kiểm tra"><button class="go">Tạo việc</button></form>
+<div id="board"></div>
+</section>
+<section id="log" hidden></section>
+</main>
+<script>
+"use strict";
+var data = {agents:[],messages:[],claims:[],tasks:[],now:0};
+var tab = location.hash.slice(1) || "over", lastSeen = 0, first = true, drawn = null, queue = [], showing = false;
+var token = new URLSearchParams(location.search).get("token");
+if (token) { localStorage.setItem("tigrmcp_token", token); history.replaceState(null, "", location.pathname); }
+token = localStorage.getItem("tigrmcp_token") || "";
+function $(id) { return document.getElementById(id); }
+function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+function headers() { var h = {"X-Tigr":"1"}; if (token) h.Authorization = "Bearer " + token; return h; }
+function color(id) { var n = 0; for (var i = 0; i < id.length; i++) n = (n * 31 + id.charCodeAt(i)) % 360; return "hsl(" + n + ",60%,48%)"; }
+function agent(id) { return data.agents.find(function (a) { return a.id === id; }); }
+function label(id) { if (id === "user") return "Bạn"; if (!id) return "mọi người"; var a = agent(id); return a ? a.name : id; }
+function stateText(s) { return {ready:"đang trực (rảnh)", busy:"đang làm", idle:"rảnh tay", offline:"ngoại tuyến"}[s] || s; }
+function avatar(id, extra) { var a = agent(id); var e = el("div", "av " + (a ? a.state : "") + (extra || ""), id === "user" ? "🙂" : label(id).slice(0, 2).toUpperCase()); e.style.background = id === "user" ? "#6c5ce7" : color(id); e.dataset.agent = id; return e; }
+function ago(t) { var s = Math.max(0, data.now - t); if (s < 60) return s + " giây trước"; if (s < 3600) return Math.floor(s / 60) + " phút trước"; if (s < 86400) return Math.floor(s / 3600) + " giờ trước"; return Math.floor(s / 86400) + " ngày trước"; }
+function chosen() { return $("project").value; }
+function mine(list) { var p = chosen(); return list.filter(function (x) { return !p || x.project === p; }); }
+function projects() { var seen = {}; [data.agents, data.tasks, data.claims, data.messages].forEach(function (l) { l.forEach(function (x) { if (x.project) seen[x.project] = 1; }); }); return Object.keys(seen).sort(); }
+function options(select, items) { var old = select.value; var key = JSON.stringify(items); if (select.dataset.key === key) return; select.dataset.key = key; select.textContent = ""; items.forEach(function (it) { var o = el("option", "", it[1]); o.value = it[0]; select.appendChild(o); }); if (items.some(function (it) { return it[0] === old; })) select.value = old; }
+function send(path, body) { return fetch(path, {method:"POST", headers:headers(), body:JSON.stringify(body)}).then(function (r) { if (!r.ok) return r.text().then(function (t) { alert(t); }); return poll(true); }); }
+function target() { var p = chosen(); if (!p) { alert("Hãy chọn một dự án ở thanh trên trước."); } return p; }
+
+function drawOver() {
+  var root = $("over"); root.textContent = "";
+  var list = projects().filter(function (p) { return !chosen() || p === chosen(); });
+  if (!list.length) { root.appendChild(el("div", "card dim", "Chưa có AI nào vào. Thêm MCP vào Claude Code hoặc Codex rồi bảo nó gọi hello.")); return; }
+  list.forEach(function (p) {
+    root.appendChild(el("h2", "", "Dự án " + p));
+    var grid = el("div", "grid"); root.appendChild(grid);
+    data.agents.filter(function (a) { return a.project === p; }).forEach(function (a) {
+      var card = el("div", "card"), row = el("div", "row"), box = el("div");
+      row.appendChild(avatar(a.id)); box.appendChild(el("b", "", a.name)); box.appendChild(el("div", "who", a.client + " · " + a.id)); row.appendChild(box); card.appendChild(row);
+      card.appendChild(el("span", "pill " + a.state, stateText(a.state)));
+      card.appendChild(el("div", "", a.doing || ""));
+      card.appendChild(el("div", "who", "thấy " + ago(a.seen)));
+      grid.appendChild(card);
+    });
+    data.claims.filter(function (c) { return c.project === p; }).forEach(function (c) {
+      var card = el("div", "card");
+      card.appendChild(el("b", "", "🔒 " + c.path));
+      card.appendChild(el("div", "", label(c.agent) + " đang giữ · " + ago(c.at)));
+      card.appendChild(el("div", "dim", c.note));
+      var b = el("button", "", "Gỡ"); b.onclick = function () { if (confirm("Gỡ quyền giữ " + c.path + "?")) send("/api/release", {project:p, path:c.path}); };
+      card.appendChild(b); grid.appendChild(card);
+    });
+  });
+}
+
+function seatPlace(index, total) { var angle = -Math.PI / 2 + index * 2 * Math.PI / total; if (total === 1) return [50, 50]; return [50 + 36 * Math.cos(angle), 48 + 32 * Math.sin(angle)]; }
+function drawStage() {
+  var stage = $("stage");
+  var people = mine(data.agents).filter(function (a) { return a.state !== "offline"; }).slice(0, 10);
+  var key = people.map(function (a) { return a.id + a.state; }).join(",");
+  if (stage.dataset.key === key) return;
+  stage.dataset.key = key; stage.textContent = "";
+  var ids = ["user"].concat(people.map(function (a) { return a.id; }));
+  ids.forEach(function (id, i) {
+    var at = seatPlace(i, ids.length), seat = el("div", "seat");
+    seat.style.left = at[0] + "%"; seat.style.top = at[1] + "%"; seat.dataset.seat = id;
+    seat.appendChild(avatar(id)); seat.appendChild(el("div", "", label(id)));
+    stage.appendChild(seat);
+  });
+}
+function fly(m) {
+  var stage = $("stage"), from = stage.querySelector("[data-seat='" + m.from + "']");
+  if (!from) return;
+  var ring = from.querySelector(".av"); ring.classList.remove("talk"); void ring.offsetWidth; ring.classList.add("talk");
+  var targets = Array.prototype.filter.call(stage.querySelectorAll(".seat"), function (s) { return m.to ? s.dataset.seat === m.to : s !== from; });
+  targets.forEach(function (to) {
+    var dot = el("div", "fly", m.kind === "question" ? "❓" : m.kind === "answer" ? "✅" : m.kind === "task" ? "📋" : "💬");
+    dot.style.left = from.style.left; dot.style.top = from.style.top; stage.appendChild(dot);
+    requestAnimationFrame(function () { requestAnimationFrame(function () { dot.style.left = to.style.left; dot.style.top = to.style.top; }); });
+    setTimeout(function () { dot.remove(); }, 1150);
+  });
+}
+function bubble(m, fresh) {
+  var row = el("div", "msg" + (fresh ? " new" : "") + (m.from === "user" ? " mine" : ""));
+  row.appendChild(avatar(m.from, fresh ? " talk" : ""));
+  var box = el("div");
+  box.appendChild(el("div", "who", label(m.from) + " → " + label(m.to) + " · " + m.project + " · #" + m.id + (m.reply_to ? " trả lời #" + m.reply_to : "") + " · " + ago(m.at)));
+  box.appendChild(el("div", "bubble " + m.kind, m.text));
+  row.appendChild(box); return row;
+}
+function atBottom(c) { return c.scrollHeight - c.scrollTop - c.clientHeight < 80; }
+function add(m, fresh) { var c = $("chat"), stick = atBottom(c) || !fresh; c.appendChild(bubble(m, fresh)); if (stick) c.scrollTop = c.scrollHeight; }
+function playNext() {
+  if (showing || !queue.length) return;
+  showing = true;
+  var m = queue.shift(), c = $("chat"), wait = el("div", "msg new" + (m.from === "user" ? " mine" : ""));
+  wait.appendChild(avatar(m.from, " talk"));
+  var dots = el("div", "bubble typing"); dots.appendChild(el("span")); dots.appendChild(el("span")); dots.appendChild(el("span")); wait.appendChild(dots);
+  var stick = atBottom(c); c.appendChild(wait); if (stick) c.scrollTop = c.scrollHeight;
+  fly(m);
+  setTimeout(function () { wait.remove(); add(m, true); showing = false; playNext(); }, queue.length > 4 ? 150 : 900);
+}
+function drawTalk() {
+  drawStage();
+  var list = mine(data.messages).filter(function (m) { return m.kind !== "system"; });
+  if (drawn !== chosen()) { drawn = chosen(); queue = []; $("chat").textContent = ""; list.forEach(function (m) { add(m, false); }); }
+}
+function drawWork() {
+  var board = $("board"); board.textContent = "";
+  var grid = el("div", "board"); board.appendChild(grid);
+  [["open", "Chờ nhận"], ["doing", "Đang làm"], ["done", "Xong"], ["cancelled", "Đã huỷ"]].forEach(function (col) {
+    var box = el("div"); box.appendChild(el("h2", "", col[1])); grid.appendChild(box);
+    mine(data.tasks).filter(function (t) { return t.status === col[0]; }).reverse().forEach(function (t) {
+      var card = el("div", "card");
+      card.appendChild(el("b", "", "#" + t.id + " " + t.title));
+      card.appendChild(el("div", "who", t.project + " · " + label(t.by) + " giao cho " + (t.to ? label(t.to) : "ai rảnh")));
+      card.appendChild(el("div", "", t.detail));
+      card.appendChild(el("div", "dim", t.note));
+      if (t.status === "open" || t.status === "doing") { var b = el("button", "", "Huỷ"); b.onclick = function () { send("/api/task_update", {project:t.project, id:t.id, status:"cancelled"}); }; card.appendChild(b); }
+      box.appendChild(card);
+    });
+  });
+}
+function drawLog() {
+  var root = $("log"); root.textContent = "";
+  var card = el("div", "card log"); root.appendChild(card);
+  mine(data.messages).slice().reverse().forEach(function (m) {
+    card.appendChild(el("div", "", new Date(m.at * 1000).toLocaleString() + "  [" + m.project + "] " + m.kind + "  " + label(m.from) + (m.kind === "system" ? "" : " → " + label(m.to)) + ": " + m.text));
+  });
+}
+function draw() {
+  options($("project"), [["", "Tất cả dự án"]].concat(projects().map(function (p) { return [p, p]; })));
+  var people = [["", "Mọi người"]].concat(mine(data.agents).map(function (a) { return [a.id, a.name + " (" + a.project + ")"]; }));
+  options($("sayto"), people);
+  options($("taskto"), [["", "Ai rảnh thì nhận"]].concat(people.slice(1)));
+  ["over", "talk", "work", "log"].forEach(function (id) { $(id).hidden = id !== tab; });
+  document.querySelectorAll("button[data-tab]").forEach(function (b) { b.classList.toggle("on", b.dataset.tab === tab); });
+  if (tab === "over") drawOver(); else if (tab === "talk") drawTalk(); else if (tab === "work") drawWork(); else drawLog();
+}
+var revision = 0, states = "";
+function poll(force) {
+  return fetch("/api/state", {headers:headers()}).then(function (r) {
+    if (r.status === 401) { var t = prompt("Nhập token (trong file token trên máy chạy TigrMCP):"); if (t) { token = t.trim(); localStorage.setItem("tigrmcp_token", token); } throw new Error("token"); }
+    return r.json();
+  }).then(function (next) {
+    data = next;
+    var free = data.agents.filter(function (a) { return a.state === "ready"; }).length;
+    var online = data.agents.filter(function (a) { return a.state !== "offline"; }).length;
+    $("state").textContent = online + " AI đang kết nối · " + free + " đang trực";
+    var fresh = data.messages.filter(function (m) { return m.id > lastSeen && m.kind !== "system"; });
+    if (data.messages.length) lastSeen = data.messages[data.messages.length - 1].id;
+    var key = data.agents.map(function (a) { return a.state; }).join(",");
+    var changed = force || data.revision !== revision || key !== states;
+    revision = data.revision; states = key;
+    if (changed) draw();
+    if (!first && tab === "talk" && drawn === chosen()) { queue = queue.concat(mine(fresh)); playNext(); }
+    first = false;
+  }).catch(function (e) { $("state").textContent = "Mất kết nối"; });
+}
+document.querySelectorAll("button[data-tab]").forEach(function (b) { b.onclick = function () { tab = b.dataset.tab; location.hash = tab; drawn = null; draw(); }; });
+$("project").onchange = function () { drawn = null; $("stage").dataset.key = ""; draw(); };
+$("sayform").onsubmit = function (e) { e.preventDefault(); var p = target(), t = $("saytext").value.trim(); if (p && t) { send("/api/say", {project:p, to:$("sayto").value, text:t}); $("saytext").value = ""; } };
+$("taskform").onsubmit = function (e) { e.preventDefault(); var p = target(), t = $("tasktitle").value.trim(); if (p && t) { send("/api/task", {project:p, to:$("taskto").value, title:t, detail:$("taskdetail").value}); $("tasktitle").value = ""; $("taskdetail").value = ""; } };
+poll(true);
+setInterval(function () { poll(false); }, 1200);
+</script>
+</body>
+</html>
+"""

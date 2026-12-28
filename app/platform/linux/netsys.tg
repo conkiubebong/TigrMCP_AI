@@ -1,0 +1,258 @@
+"""Linux layer: TCP sockets, poll, files, environment and random bytes."""
+import mem
+
+@extern("C", dll="libc.so.6", name="socket")
+def _socket(af: i32, kind: i32, proto: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="setsockopt")
+def _setsockopt(s: i32, level: i32, name: i32, value: int, n: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="bind")
+def _bind(s: i32, sa: int, n: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="listen")
+def _listen(s: i32, backlog: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="accept")
+def _accept(s: i32, sa: int, n: int) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="recv")
+def _recv(s: i32, buf: int, n: int, flags: i32) -> int:
+    pass
+
+@extern("C", dll="libc.so.6", name="send")
+def _send(s: i32, buf: int, n: int, flags: i32) -> int:
+    pass
+
+@extern("C", dll="libc.so.6", name="close")
+def _close(s: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="poll")
+def _poll(fds: int, n: int, timeout: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="getentropy")
+def _random(buf: int, n: int) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="fopen")
+def _fopen(path: int, mode: int) -> int:
+    pass
+
+@extern("C", dll="libc.so.6", name="fread")
+def _fread(buf: int, size: int, n: int, f: int) -> int:
+    pass
+
+@extern("C", dll="libc.so.6", name="fwrite")
+def _fwrite(buf: int, size: int, n: int, f: int) -> int:
+    pass
+
+@extern("C", dll="libc.so.6", name="fclose")
+def _fclose(f: int) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="getenv")
+def _getenv(name: int) -> int:
+    pass
+
+@extern("C", dll="libc.so.6", name="mkdir")
+def _mkdir(path: int, mode: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="rename")
+def _rename(source: int, target: int) -> i32:
+    pass
+
+CHUNK: int = 65536
+MAX_POLL: int = 512
+MSG_DONTWAIT: int = 64
+MSG_NOSIGNAL: int = 16384
+_blocks: list[int] = [0, 0, 0]
+
+def ns_init() -> None:
+    _blocks[0] = mem.alloc(CHUNK)
+    _blocks[1] = mem.alloc(MAX_POLL * 8)
+    _blocks[2] = mem.alloc(512)
+
+def _put(addr: int, value: int, count: int) -> None:
+    i: int = 0
+    while i < count:
+        mem.write_u8(addr + i, (value >> (8 * i)) & 255)
+        i += 1
+
+def _cstr(text: str) -> int:
+    raw: list[u8] = text.encode_utf8z()
+    block: int = mem.alloc(len(raw) + 1)
+    for i in range(len(raw)):
+        mem.write_u8(block + i, int(raw[i]))
+    mem.write_u8(block + len(raw), 0)
+    return block
+
+def ns_listen(a: int, b: int, c: int, d: int, port: int) -> int:
+    s: i32 = _socket(i32(2), i32(1), i32(6))
+    if int(s) < 0:
+        return -1
+    sa: int = _blocks[2]
+    _put(sa, 1, 4)
+    _setsockopt(s, i32(1), i32(2), sa, i32(4))
+    _put(sa, 0, 16)
+    _put(sa, 2, 2)
+    mem.write_u8(sa + 2, port >> 8)
+    mem.write_u8(sa + 3, port & 255)
+    mem.write_u8(sa + 4, a)
+    mem.write_u8(sa + 5, b)
+    mem.write_u8(sa + 6, c)
+    mem.write_u8(sa + 7, d)
+    if int(_bind(s, sa, i32(16))) != 0 or int(_listen(s, i32(64))) != 0:
+        _close(s)
+        return -1
+    return int(s)
+
+def ns_accept(fd: int) -> list[int]:
+    """[socket, IPv4 of the peer as a number] or [-1, 0]."""
+    sa: int = _blocks[2]
+    size: int = sa + 64
+    _put(size, 16, 4)
+    s: int = int(_accept(i32(fd), sa, size))
+    if s < 0:
+        return [-1, 0]
+    ip: int = 0
+    for i in range(4):
+        ip = ip * 256 + int(mem.read_u8(sa + 4 + i))
+    return [s, ip]
+
+def ns_recv(fd: int, into: list[u8]) -> int:
+    """Appends what arrived; returns the count, 0 or less when the peer is gone."""
+    n: int = _recv(i32(fd), _blocks[0], CHUNK, i32(MSG_DONTWAIT))
+    i: int = 0
+    while i < n:
+        into.append(u8(mem.read_u8(_blocks[0] + i)))
+        i += 1
+    return n
+
+def ns_send(fd: int, data: list[u8], off: int) -> int:
+    """Sends a piece from `off`; returns the bytes taken, 0 when the socket is full."""
+    n: int = len(data) - off
+    if n > CHUNK:
+        n = CHUNK
+    i: int = 0
+    while i < n:
+        mem.write_u8(_blocks[0] + i, int(data[off + i]))
+        i += 1
+    sent: int = _send(i32(fd), _blocks[0], n, i32(MSG_DONTWAIT | MSG_NOSIGNAL))
+    return sent if sent > 0 else 0
+
+def ns_close(fd: int) -> None:
+    _close(i32(fd))
+
+def ns_poll(fds: list[int], writes: list[bool], timeout_ms: int) -> list[int]:
+    """One bit set per socket: 1 readable, 2 writable, 4 broken."""
+    n: int = len(fds)
+    if n > MAX_POLL:
+        n = MAX_POLL
+    block: int = _blocks[1]
+    i: int = 0
+    while i < n:
+        at: int = block + i * 8
+        _put(at, fds[i], 4)
+        _put(at + 4, 4 if writes[i] else 1, 2)
+        _put(at + 6, 0, 2)
+        i += 1
+    _poll(block, n, i32(timeout_ms))
+    out: list[int] = []
+    i = 0
+    while i < len(fds):
+        bits: int = 0
+        if i < n:
+            got: int = int(mem.read_u8(block + i * 8 + 6))
+            if got & 1 != 0:
+                bits |= 1
+            if got & 4 != 0:
+                bits |= 2
+            if got & 56 != 0:
+                bits |= 4
+        out.append(bits)
+        i += 1
+    return out
+
+def ns_random_hex(count: int) -> str:
+    block: int = _blocks[2] + 256
+    _random(block, count)
+    digits: str = "0123456789abcdef"
+    out: list[str] = []
+    for i in range(count):
+        value: int = int(mem.read_u8(block + i))
+        out.append(digits[value >> 4])
+        out.append(digits[value & 15])
+    return "".join(out)
+
+def ns_getenv(name: str) -> str:
+    key: int = _cstr(name)
+    at: int = _getenv(key)
+    mem.free(key)
+    if at == 0:
+        return ""
+    raw: list[u8] = []
+    i: int = 0
+    while i < 4096:
+        value: int = mem.read_u8(at + i)
+        if value == 0:
+            break
+        raw.append(u8(value))
+        i += 1
+    return raw.decode_utf8()
+
+def ns_read_file(path: str, into: list[u8]) -> bool:
+    name: int = _cstr(path)
+    mode: int = _cstr("rb")
+    f: int = _fopen(name, mode)
+    mem.free(name)
+    mem.free(mode)
+    if f == 0:
+        return False
+    while True:
+        n: int = _fread(_blocks[0], 1, CHUNK, f)
+        if n <= 0:
+            break
+        for i in range(n):
+            into.append(u8(mem.read_u8(_blocks[0] + i)))
+    _fclose(f)
+    return True
+
+def ns_write_file(path: str, data: list[u8]) -> bool:
+    """Writes beside the target and renames over it."""
+    name: int = _cstr(path + ".tmp")
+    mode: int = _cstr("wb")
+    f: int = _fopen(name, mode)
+    mem.free(mode)
+    if f == 0:
+        mem.free(name)
+        return False
+    done: int = 0
+    ok: bool = True
+    while done < len(data) and ok:
+        n: int = len(data) - done
+        if n > CHUNK:
+            n = CHUNK
+        for i in range(n):
+            mem.write_u8(_blocks[0] + i, int(data[done + i]))
+        ok = _fwrite(_blocks[0], 1, n, f) == n
+        done += n
+    _fclose(f)
+    target: int = _cstr(path)
+    if ok:
+        ok = int(_rename(name, target)) == 0
+    mem.free(name)
+    mem.free(target)
+    return ok
+
+def ns_mkdir(path: str) -> None:
+    name: int = _cstr(path)
+    _mkdir(name, i32(448))
+    mem.free(name)

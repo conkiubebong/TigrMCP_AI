@@ -1,0 +1,428 @@
+"""The shared state of a team of AI agents: who is here, what they say, hold and owe."""
+from tigr_json import parse_object, parse_array, JsonObject, JsonArray
+from app.core.jsonw import js_str, js_obj, js_list, js_s, js_i, js_b
+
+KEEP_MESSAGES: int = 600
+KEEP_TASKS: int = 300
+ONLINE_SECONDS: int = 180
+
+
+class Agent:
+    ident: str
+    name: str
+    client: str
+    project: str
+    doing: str
+    session: str
+    seen: int
+    read_to: int
+    waiting: int
+    ready_until: int
+
+    def __init__(self, ident: str, name: str, client: str, project: str) -> None:
+        self.ident = ident
+        self.name = name
+        self.client = client
+        self.project = project
+        self.doing = ""
+        self.session = ""
+        self.seen = 0
+        self.read_to = 0
+        self.waiting = 0
+        self.ready_until = 0
+
+
+class Message:
+    ident: int
+    project: str
+    sender: str
+    to: str
+    kind: str
+    text: str
+    reply_to: int
+    at: int
+
+    def __init__(self, ident: int, project: str, sender: str, to: str, kind: str, text: str, reply_to: int, at: int) -> None:
+        self.ident = ident
+        self.project = project
+        self.sender = sender
+        self.to = to
+        self.kind = kind
+        self.text = text
+        self.reply_to = reply_to
+        self.at = at
+
+
+class Claim:
+    project: str
+    path: str
+    agent: str
+    note: str
+    at: int
+
+    def __init__(self, project: str, path: str, agent: str, note: str, at: int) -> None:
+        self.project = project
+        self.path = path
+        self.agent = agent
+        self.note = note
+        self.at = at
+
+
+class Task:
+    ident: int
+    project: str
+    title: str
+    detail: str
+    by: str
+    to: str
+    status: str
+    note: str
+    at: int
+
+    def __init__(self, ident: int, project: str, title: str, detail: str, by: str, to: str, at: int) -> None:
+        self.ident = ident
+        self.project = project
+        self.title = title
+        self.detail = detail
+        self.by = by
+        self.to = to
+        self.status = "open"
+        self.note = ""
+        self.at = at
+
+
+class Hub:
+    agents: list[Agent]
+    messages: list[Message]
+    claims: list[Claim]
+    tasks: list[Task]
+    next_message: int
+    next_task: int
+    revision: int
+
+    def __init__(self) -> None:
+        self.agents = []
+        self.messages = []
+        self.claims = []
+        self.tasks = []
+        self.next_message = 1
+        self.next_task = 1
+        self.revision = 1
+
+
+def clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[0:limit] + "..."
+
+
+def find_agent(hub: Hub, ident: str) -> int:
+    for i in range(len(hub.agents)):
+        if hub.agents[i].ident == ident:
+            return i
+    return -1
+
+
+def agent_of_session(hub: Hub, session: str) -> str:
+    if session == "":
+        return ""
+    for agent in hub.agents:
+        if agent.session == session:
+            return agent.ident
+    return ""
+
+
+def resolve_agent(hub: Hub, project: str, who: str) -> str:
+    """The id meant by `who` (an id or a name), preferring the project; "" if unknown."""
+    wanted: str = who.lower()
+    if find_agent(hub, wanted) >= 0:
+        return wanted
+    found: str = ""
+    for agent in hub.agents:
+        if agent.name.lower() == wanted or agent.client.lower() == wanted:
+            if agent.project == project:
+                return agent.ident
+            found = agent.ident
+    return found
+
+
+def slug(text: str) -> str:
+    out: list[str] = []
+    for ch in text.lower():
+        if ch in "abcdefghijklmnopqrstuvwxyz0123456789":
+            out.append(ch)
+        elif len(out) > 0 and out[len(out) - 1] != "-":
+            out.append("-")
+    name: str = "".join(out)
+    while name.endswith("-"):
+        name = name[0:len(name) - 1]
+    return name[0:24] if name != "" else "ai"
+
+
+def post(hub: Hub, project: str, sender: str, to: str, kind: str, text: str, reply_to: int, now: int) -> int:
+    ident: int = hub.next_message
+    hub.next_message += 1
+    hub.messages.append(Message(ident, project, sender, to, kind, clip(text, 8000), reply_to, now))
+    while len(hub.messages) > KEEP_MESSAGES:
+        hub.messages.pop(0)
+    hub.revision += 1
+    return ident
+
+
+def join(hub: Hub, project: str, name: str, client: str, session: str, now: int) -> str:
+    """Registers a chat, or takes back the identity it had under the same name."""
+    base: str = slug(name)
+    ident: str = ""
+    for agent in hub.agents:
+        if agent.project == project and agent.name == name and (agent.session == session or agent.waiting == 0 and now - agent.seen > 60):
+            ident = agent.ident
+    if ident == "":
+        ident = base
+        number: int = 2
+        while find_agent(hub, ident) >= 0:
+            ident = base + "-" + str(number)
+            number += 1
+        fresh: Agent = Agent(ident, name, client, project)
+        fresh.read_to = hub.next_message - 1
+        hub.agents.append(fresh)
+    for agent in hub.agents:
+        if agent.session == session:
+            agent.session = ""
+    i: int = find_agent(hub, ident)
+    hub.agents[i].session = session
+    hub.agents[i].client = client
+    hub.agents[i].seen = now
+    post(hub, project, ident, "", "system", name + " (" + client + ") đã vào dự án", 0, now)
+    return ident
+
+
+def agent_state(hub: Hub, index: int, now: int) -> str:
+    # Standing by means calling `inbox` again and again: the gap between two calls counts.
+    if hub.agents[index].waiting > 0 or now < hub.agents[index].ready_until:
+        return "ready"
+    if now - hub.agents[index].seen > ONLINE_SECONDS:
+        return "offline"
+    return "busy" if hub.agents[index].doing != "" else "idle"
+
+
+def for_agent(message: Message, ident: str, project: str) -> bool:
+    if message.sender == ident or message.kind == "system":
+        return False
+    if message.to == ident:
+        return True
+    return message.to == "" and message.project == project
+
+
+def unread(hub: Hub, ident: str) -> list[str]:
+    """The messages the agent has not seen, as lines; they count as read afterwards."""
+    out: list[str] = []
+    i: int = find_agent(hub, ident)
+    if i < 0:
+        return out
+    seen_to: int = hub.agents[i].read_to
+    project: str = hub.agents[i].project
+    for message in hub.messages:
+        if message.ident > seen_to and for_agent(message, ident, project):
+            line: str = "#" + str(message.ident) + " " + message.kind + " from " + message.sender
+            if message.to == "":
+                line += " (to everyone)"
+            if message.reply_to > 0:
+                line += " re #" + str(message.reply_to)
+            out.append(line + ": " + message.text)
+    hub.agents[i].read_to = hub.next_message - 1
+    return out
+
+
+def has_unread(hub: Hub, ident: str) -> bool:
+    i: int = find_agent(hub, ident)
+    if i < 0:
+        return False
+    for message in hub.messages:
+        if message.ident > hub.agents[i].read_to and for_agent(message, ident, hub.agents[i].project):
+            return True
+    return False
+
+
+def has_reply(hub: Hub, question: int, asker: str) -> bool:
+    """A reply to the question, or any message addressed to the asker after it."""
+    for message in hub.messages:
+        if message.reply_to == question and message.sender != asker:
+            return True
+        if message.ident > question and message.to == asker and message.kind != "system":
+            return True
+    return False
+
+
+def normal_path(path: str) -> str:
+    text: str = path.strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:len(text)]
+    while text.endswith("/") or text.endswith("*"):
+        text = text[0:len(text) - 1]
+    return "." if text == "" else text
+
+
+def overlaps(a: str, b: str) -> bool:
+    x: str = a.lower()
+    y: str = b.lower()
+    if x == "." or y == "." or x == y:
+        return True
+    return x.startswith(y + "/") or y.startswith(x + "/")
+
+
+def holders(hub: Hub, project: str, path: str) -> list[str]:
+    """Who holds something overlapping `path`; `project` "" searches all projects."""
+    wanted: str = normal_path(path)
+    out: list[str] = []
+    for claim in hub.claims:
+        if (project == "" or claim.project == project) and overlaps(claim.path, wanted):
+            line: str = claim.agent + " holds " + claim.path + " in " + claim.project
+            if claim.note != "":
+                line += " (" + claim.note + ")"
+            out.append(line)
+    return out
+
+
+def claim_path(hub: Hub, ident: str, path: str, note: str, force: bool, now: int) -> str:
+    i: int = find_agent(hub, ident)
+    project: str = hub.agents[i].project
+    wanted: str = normal_path(path)
+    blockers: list[str] = []
+    for claim in hub.claims:
+        if claim.project == project and claim.agent != ident and overlaps(claim.path, wanted):
+            owner: int = find_agent(hub, claim.agent)
+            gone: bool = owner < 0 or agent_state(hub, owner, now) == "offline"
+            if not (force and gone):
+                blockers.append(claim.agent + " holds " + claim.path + (" (offline: pass force=true to take over)" if gone else " - ask them with `ask`"))
+    if len(blockers) > 0:
+        return "NOT claimed. " + "; ".join(blockers)
+    drop_claims(hub, project, wanted, "")
+    hub.claims.append(Claim(project, wanted, ident, clip(note, 300), now))
+    post(hub, project, ident, "", "system", ident + " đang giữ " + wanted + (" — " + clip(note, 200) if note != "" else ""), 0, now)
+    return "Claimed " + wanted
+
+
+def drop_claims(hub: Hub, project: str, path: str, agent: str) -> int:
+    """Removes the claims of `agent` (any agent if "") on `path` (all paths if "")."""
+    dropped: int = 0
+    i: int = len(hub.claims) - 1
+    while i >= 0:
+        same_project: bool = hub.claims[i].project == project
+        if same_project and (agent == "" or hub.claims[i].agent == agent) and (path == "" or hub.claims[i].path.lower() == path.lower()):
+            hub.claims.pop(i)
+            dropped += 1
+        i -= 1
+    return dropped
+
+
+def release_path(hub: Hub, ident: str, path: str, now: int) -> str:
+    i: int = find_agent(hub, ident)
+    project: str = hub.agents[i].project
+    wanted: str = "" if path == "" else normal_path(path)
+    count: int = drop_claims(hub, project, wanted, ident)
+    if count > 0:
+        post(hub, project, ident, "", "system", ident + " đã nhả " + (wanted if wanted != "" else "tất cả"), 0, now)
+    return "Released " + str(count) + " claim(s)"
+
+
+def add_task(hub: Hub, project: str, title: str, detail: str, by: str, to: str, now: int) -> int:
+    ident: int = hub.next_task
+    hub.next_task += 1
+    hub.tasks.append(Task(ident, project, clip(title, 300), clip(detail, 4000), by, to, now))
+    while len(hub.tasks) > KEEP_TASKS:
+        hub.tasks.pop(0)
+    post(hub, project, by, to, "task", "Việc #" + str(ident) + ": " + clip(title, 300), 0, now)
+    return ident
+
+
+def find_task(hub: Hub, ident: int) -> int:
+    for i in range(len(hub.tasks)):
+        if hub.tasks[i].ident == ident:
+            return i
+    return -1
+
+
+def update_task(hub: Hub, ident: int, status: str, note: str, actor: str, now: int) -> str:
+    i: int = find_task(hub, ident)
+    if i < 0:
+        return "No task #" + str(ident)
+    if status != "open" and status != "doing" and status != "done" and status != "cancelled":
+        return "status must be open, doing, done or cancelled"
+    if status == "doing" and hub.tasks[i].status == "doing" and hub.tasks[i].to != actor:
+        return "Task #" + str(ident) + " is already taken by " + hub.tasks[i].to
+    hub.tasks[i].status = status
+    if status == "doing":
+        hub.tasks[i].to = actor
+    if note != "":
+        hub.tasks[i].note = clip(note, 2000)
+    project: str = hub.tasks[i].project
+    by: str = hub.tasks[i].by
+    post(hub, project, actor, "" if by == actor else by, "task", "Việc #" + str(ident) + " → " + status + (": " + clip(note, 400) if note != "" else ""), 0, now)
+    return "Task #" + str(ident) + " is now " + status
+
+
+def agent_json(hub: Hub, i: int, now: int) -> str:
+    agent: Agent = hub.agents[i]
+    return js_obj([js_s("id", agent.ident), js_s("name", agent.name), js_s("client", agent.client), js_s("project", agent.project), js_s("doing", agent.doing), js_s("state", agent_state(hub, i, now)), js_i("seen", agent.seen)])
+
+
+def snapshot(hub: Hub, now: int) -> str:
+    """Everything the web page shows."""
+    agents: list[str] = []
+    for i in range(len(hub.agents)):
+        agents.append(agent_json(hub, i, now))
+    messages: list[str] = []
+    for m in hub.messages:
+        messages.append(js_obj([js_i("id", m.ident), js_s("project", m.project), js_s("from", m.sender), js_s("to", m.to), js_s("kind", m.kind), js_s("text", m.text), js_i("reply_to", m.reply_to), js_i("at", m.at)]))
+    claims: list[str] = []
+    for c in hub.claims:
+        claims.append(js_obj([js_s("project", c.project), js_s("path", c.path), js_s("agent", c.agent), js_s("note", c.note), js_i("at", c.at)]))
+    tasks: list[str] = []
+    for t in hub.tasks:
+        tasks.append(js_obj([js_i("id", t.ident), js_s("project", t.project), js_s("title", t.title), js_s("detail", t.detail), js_s("by", t.by), js_s("to", t.to), js_s("status", t.status), js_s("note", t.note), js_i("at", t.at)]))
+    return js_obj([js_i("revision", hub.revision), js_i("now", now), "\"agents\":" + js_list(agents), "\"messages\":" + js_list(messages), "\"claims\":" + js_list(claims), "\"tasks\":" + js_list(tasks)])
+
+
+def save_text(hub: Hub) -> str:
+    """The state as JSON, one record a line, for the data file."""
+    lines: list[str] = []
+    for a in hub.agents:
+        lines.append(js_obj([js_s("t", "a"), js_s("id", a.ident), js_s("name", a.name), js_s("client", a.client), js_s("project", a.project), js_s("doing", a.doing), js_s("session", a.session), js_i("seen", a.seen), js_i("read", a.read_to)]))
+    for m in hub.messages:
+        lines.append(js_obj([js_s("t", "m"), js_i("id", m.ident), js_s("project", m.project), js_s("from", m.sender), js_s("to", m.to), js_s("kind", m.kind), js_s("text", m.text), js_i("reply", m.reply_to), js_i("at", m.at)]))
+    for c in hub.claims:
+        lines.append(js_obj([js_s("t", "c"), js_s("project", c.project), js_s("path", c.path), js_s("agent", c.agent), js_s("note", c.note), js_i("at", c.at)]))
+    for k in hub.tasks:
+        lines.append(js_obj([js_s("t", "k"), js_i("id", k.ident), js_s("project", k.project), js_s("title", k.title), js_s("detail", k.detail), js_s("by", k.by), js_s("to", k.to), js_s("status", k.status), js_s("note", k.note), js_i("at", k.at)]))
+    return "\n".join(lines) + "\n"
+
+
+def load_text(hub: Hub, text: str) -> None:
+    """Restores `save_text`; a damaged line is skipped."""
+    for line in text.split("\n"):
+        if line == "":
+            continue
+        o: JsonObject = parse_object(line)
+        if o.error_code != 0:
+            continue
+        kind: str = o.text("t", "")
+        if kind == "a":
+            a: Agent = Agent(o.text("id", ""), o.text("name", ""), o.text("client", ""), o.text("project", ""))
+            a.doing = o.text("doing", "")
+            a.session = o.text("session", "")
+            a.seen = o.integer("seen", 0)
+            a.read_to = o.integer("read", 0)
+            hub.agents.append(a)
+        elif kind == "m":
+            ident: int = o.integer("id", 0)
+            hub.messages.append(Message(ident, o.text("project", ""), o.text("from", ""), o.text("to", ""), o.text("kind", ""), o.text("text", ""), o.integer("reply", 0), o.integer("at", 0)))
+            if ident >= hub.next_message:
+                hub.next_message = ident + 1
+        elif kind == "c":
+            hub.claims.append(Claim(o.text("project", ""), o.text("path", ""), o.text("agent", ""), o.text("note", ""), o.integer("at", 0)))
+        elif kind == "k":
+            number: int = o.integer("id", 0)
+            task: Task = Task(number, o.text("project", ""), o.text("title", ""), o.text("detail", ""), o.text("by", ""), o.text("to", ""), o.integer("at", 0))
+            task.status = o.text("status", "open")
+            task.note = o.text("note", "")
+            hub.tasks.append(task)
+            if number >= hub.next_task:
+                hub.next_task = number + 1

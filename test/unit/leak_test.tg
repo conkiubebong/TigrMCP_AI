@@ -1,0 +1,56 @@
+"""The same work many times over: with --mem-stats, `live` at exit must not depend on N.
+
+Usage: leak_test <N>   (N above the message limit, so the history is full both times)
+"""
+import sys
+from app.core.hub import Hub, save_text, load_text, snapshot
+from app.core.mcp import Reply, handle_rpc, finish_wait, wait_over
+from app.core.http import parse_request, Request, response, digits_value
+
+
+def call(hub: Hub, session: str, tool: str, args: str, now: int) -> Reply:
+    body: str = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"" + tool + "\",\"arguments\":" + args + "}}"
+    return handle_rpc(hub, body, session, "fresh", now)
+
+
+def round_trip(hub: Hub, i: int) -> int:
+    now: int = 1000000 + i
+    asked: Reply = call(hub, "s2", "ask", "{\"to\":\"a\",\"text\":\"ai đang giữ src?\",\"wait_seconds\":5}", now)
+    size: int = len(asked.wait_for)
+    size += len(call(hub, "s1", "inbox", "{}", now).body)
+    call(hub, "s1", "say", "{\"to\":\"b\",\"text\":\"mình\"}", now)
+    if wait_over(hub, "b", asked.wait_question):
+        size += len(finish_wait(hub, "b", asked.wait_question, "7"))
+    call(hub, "s1", "claim", "{\"paths\":[\"src/a\",\"src/b\"],\"note\":\"x\"}", now)
+    call(hub, "s2", "claim", "{\"paths\":[\"src\"]}", now)
+    size += len(call(hub, "s2", "who_has", "{\"path\":\"src\"}", now).body)
+    call(hub, "s1", "release", "{}", now)
+    call(hub, "s1", "task_create", "{\"title\":\"t\",\"detail\":\"d\"}", now)
+    call(hub, "s1", "working", "{\"doing\":\"w\"}", now)
+    size += len(call(hub, "s2", "status", "{\"project\":\"*\"}", now).body)
+    size += len(handle_rpc(hub, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", "s1", "f", now).body)
+    raw: list[u8] = "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}".encode_utf8z()
+    raw.pop()
+    request: Request = parse_request(raw)
+    out: list[u8] = response(200, "application/json", request.body, "s")
+    size += len(out)
+    if i % 50 == 0:
+        size += len(snapshot(hub, now))
+        again: Hub = Hub()
+        load_text(again, save_text(hub))
+        size += len(again.messages)
+    return size
+
+
+def main() -> int:
+    rounds: int = digits_value(sys.argv[len(sys.argv) - 1])
+    hub: Hub = Hub()
+    call(hub, "s1", "hello", "{\"project\":\"demo\",\"name\":\"a\"}", 1000000)
+    call(hub, "s2", "hello", "{\"project\":\"demo\",\"name\":\"b\"}", 1000000)
+    total: int = 0
+    for i in range(rounds):
+        total += round_trip(hub, i)
+    print("LEAK-RUN-OK " + str(rounds) + " " + str(total > 0) + " " + str(len(hub.messages)) + " " + str(len(hub.tasks)))
+    return 0
+
+sys.exit(main())

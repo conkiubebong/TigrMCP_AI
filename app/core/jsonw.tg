@@ -1,0 +1,44 @@
+"""JSON writing: the parsing side is tigr_json."""
+
+def js_str(text: str) -> str:
+    """`text` as a quoted JSON string."""
+    out: list[str] = ["\""]
+    for ch in text:
+        code: int = ord(ch)
+        if ch == "\"":
+            out.append("\\\"")
+        elif ch == "\\":
+            out.append("\\\\")
+        elif code == 10:
+            out.append("\\n")
+        elif code == 13:
+            out.append("\\r")
+        elif code == 9:
+            out.append("\\t")
+        elif code < 32 or code == 8232 or code == 8233:
+            digits: str = "0123456789abcdef"
+            out.append("\\u" + digits[(code >> 12) & 15] + digits[(code >> 8) & 15] + digits[(code >> 4) & 15] + digits[code & 15])
+        else:
+            out.append(ch)
+    out.append("\"")
+    return "".join(out)
+
+def js_obj(pairs: list[str]) -> str:
+    """An object from members made by `js_s`, `js_i`, `js_b` and `js_r`."""
+    return "{" + ",".join(pairs) + "}"
+
+def js_list(items: list[str]) -> str:
+    return "[" + ",".join(items) + "]"
+
+def js_s(key: str, value: str) -> str:
+    return js_str(key) + ":" + js_str(value)
+
+def js_i(key: str, value: int) -> str:
+    return js_str(key) + ":" + str(value)
+
+def js_b(key: str, value: bool) -> str:
+    return js_str(key) + ":" + ("true" if value else "false")
+
+def js_r(key: str, raw: str) -> str:
+    """A member whose value is already JSON."""
+    return js_str(key) + ":" + raw

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Starts the built server and talks to it the way an MCP client does.
+set -euo pipefail
+bin=$1
+dir=$(mktemp -d)
+"$bin" --port 7799 --data "$dir" > "$dir/out" 2>&1 &
+pid=$!
+trap 'kill $pid 2>/dev/null || true' EXIT
+url=http://127.0.0.1:7799
+for _ in $(seq 1 50); do curl -s -m 2 -o /dev/null $url/ && break; sleep 0.2; done
+
+head=$(curl -s -m 5 -D - -o /dev/null -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' $url/mcp)
+session=$(echo "$head" | grep -i '^mcp-session-id:' | awk '{print $2}' | tr -d '\r')
+test -n "$session"
+# Reads all input before looking: grep -q would close the pipe on curl.
+has() { local out; out=$(cat); grep -q "$1" <<<"$out"; }
+call() { curl -s -m 20 -H "Mcp-Session-Id: $session" -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" $url/mcp; }
+
+call hello '{"project":"smoke","name":"ci"}' | has 'Your id is ci'
+call claim '{"paths":["src"]}' | has 'Claimed src'
+call inbox '{"wait_seconds":2}' | has 'No new messages'
+curl -s -m 5 -H 'X-Tigr: 1' -d '{"project":"smoke","text":"hello from the web"}' $url/api/say | has ok
+call inbox '{}' | has 'hello from the web'
+curl -s -m 5 $url/ | has 'TigrMCP AI'
+test "$(curl -s -m 5 -o /dev/null -w '%{http_code}' $url/mcp)" = 405
+sleep 2
+test -s "$dir/state.jsonl"
+kill -0 $pid
+echo SMOKE-OK
