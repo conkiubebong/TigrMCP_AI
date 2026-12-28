@@ -69,7 +69,7 @@ jobs:
         run: bash test/smoke.sh work/tigrmcp${{ matrix.exe }}
       - name: Package
         run: |
-          cp work/tigrmcp${{ matrix.exe }} README.md LICENSE work/
+          cp README.md LICENSE work/
           cd work
           if [ "${{ matrix.platform }}" = windows ]; then
             7z a tigrmcp-${{ matrix.name }}.zip tigrmcp.exe README.md LICENSE >/dev/null
