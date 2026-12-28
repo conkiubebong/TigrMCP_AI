@@ -38,14 +38,15 @@ jobs:
           grep "tigr-$DAOMAI_VERSION-${{ matrix.asset }}" SHA256SUMS > sum
           if command -v sha256sum >/dev/null; then sha256sum -c sum; else shasum -a 256 -c sum; fi
           case "${{ matrix.asset }}" in
-            *.zip) unzip -q ./*.zip -d out ;;
+            *.zip) 7z x -y -oout ./*.zip >/dev/null ;;
             *) mkdir out && tar -xzf ./*.tar.gz -C out ;;
           esac
           found=$(find "$PWD/out" -type f \( -name daomai -o -name daomai.exe \) | head -1)
           echo "DAOMAI=$found" >> "$GITHUB_ENV"
           cd "$GITHUB_WORKSPACE/modules"
           curl -sSfL -o j.zip "https://github.com/conkiubebong/tigr_json/releases/download/$JSON_VERSION/tigr_json-$JSON_VERSION.zip"
-          unzip -q j.zip -d tigr_json && rm j.zip
+          if command -v unzip >/dev/null; then unzip -q j.zip -d tigr_json; else 7z x -y -otigr_json j.zip >/dev/null; fi
+          rm j.zip
           find . -name __init__.tg
       - name: Test
         run: |
@@ -56,8 +57,11 @@ jobs:
           ./work/hub_test${{ matrix.exe }}
           "$DAOMAI" build test/unit/leak_test.tg --path . --path "$json" --mem-stats -o work/leak_test${{ matrix.exe }}
           for n in 1000 4000; do ./work/leak_test${{ matrix.exe }} $n 2>&1 | tee work/leak$n.txt; done
-          a=$(grep -o 'live=[0-9]*' work/leak1000.txt); b=$(grep -o 'live=[0-9]*' work/leak4000.txt)
-          test -n "$a" && test "$a" = "$b"
+          # DaoMai prints the block count on Windows only; elsewhere the smoke test watches RSS.
+          if [ "${{ matrix.platform }}" = windows ]; then
+            a=$(grep -o 'live=[0-9]*' work/leak1000.txt); b=$(grep -o 'live=[0-9]*' work/leak4000.txt)
+            test -n "$a" && test "$a" = "$b"
+          fi
       - name: Build
         run: |
           "$DAOMAI" build main.tg --path . --path app/platform/${{ matrix.platform }} --path "$JSON_PATH" -o work/tigrmcp${{ matrix.exe }}

@@ -81,4 +81,4 @@ daomai build test/unit/hub_test.tg --path . --path modules/tigr_json -o hub_test
 daomai build test/unit/leak_test.tg --path . --path modules/tigr_json --mem-stats -o leak_test.exe
 ```
 
-`leak_test 1000` và `leak_test 4000` phải báo cùng một số `live`.
+`leak_test 1000` và `leak_test 4000` phải báo cùng một số `live` (DaoMai 0.2.56 chỉ in số này khi build cho Windows; trên Linux và macOS, `test/smoke.sh` theo dõi RAM của server).

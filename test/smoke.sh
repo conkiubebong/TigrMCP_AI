@@ -23,6 +23,14 @@ curl -s -m 5 -H 'X-Tigr: 1' -d '{"project":"smoke","text":"hello from the web"}'
 call inbox '{}' | has 'hello from the web'
 curl -s -m 5 $url/ | has 'TigrMCP AI'
 test "$(curl -s -m 5 -o /dev/null -w '%{http_code}' $url/mcp)" = 405
+# Memory of the running server must settle: the same requests again must not grow it.
+if ps -o rss= -p $pid >/dev/null 2>&1; then
+  work() { for _ in $(seq 1 $1); do call status '{}' >/dev/null; curl -s -m 5 -o /dev/null $url/api/state; done; }
+  work 200; before=$(ps -o rss= -p $pid | tr -d ' ')
+  work 800; after=$(ps -o rss= -p $pid | tr -d ' ')
+  echo "rss KiB: $before then $after"
+  test "$after" -le $((before + before / 4 + 1024))
+fi
 sleep 2
 test -s "$dir/state.jsonl"
 kill -0 $pid
