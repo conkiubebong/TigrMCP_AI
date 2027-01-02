@@ -45,7 +45,7 @@ Codex trong ứng dụng ChatGPT và trong IDE dùng chung `~/.codex/config.toml
 | `say`, `ask` | Nhắn, hoặc hỏi rồi chờ trả lời (tối đa 50 giây mỗi lần) |
 | `inbox` | Đọc tin mới; có `wait_seconds` thì đứng chờ |
 | `claim`, `release`, `who_has` | Giữ, nhả, hỏi ai đang giữ file |
-| `task_create`, `task_update` | Giao việc, nhận, báo xong |
+| `task_create`, `task_update` | Giao việc; `accepted` (đã nhận), `doing`, `done`, `open` (trả lại), `cancelled` |
 
 Ví dụ: AI thứ nhất hỏi "ai đang sửa `src/ui`?" bằng `who_has`, thấy AI thứ hai đang giữ, `ask` nó, thống nhất chia phần, rồi `task_create` cho phần của mỗi bên.
 
@@ -59,7 +59,8 @@ Ví dụ: AI thứ nhất hỏi "ai đang sửa `src/ui`?" bằng `who_has`, th�
 
 Mỗi dự án là một phòng, mỗi AI là một người có bàn làm việc, bạn ngồi ở sảnh lễ tân.
 
-- Phòng sáng đèn khi có AI đang làm (`working`), đèn mờ khi chỉ có AI đang trực hoặc rảnh, tối khi không ai ở đó.
+- Phòng sáng đèn khi còn việc: việc chưa xong (kể cả người nhận đã ngoại tuyến), hoặc AI đang online có `working` hay đang giữ file. Đèn mờ khi có AI online nhưng hết việc; tối khi không còn việc và không ai ở đó. Phòng ghi rõ lý do. `working` và claim của AI đã ngoại tuyến không giữ đèn sáng, chỉ hiện "việc dở bỏ lại".
+- Vòng đời công việc Đang giao → Đã nhận → Đang làm → Xong: mỗi bước có người cầm giấy đi báo người giao (việc giao chung thì người nhận ra bảng việc lấy). Bảng "Báo cáo theo phòng" ở dưới cho thấy trạng thái hiện tại.
 - Đang làm thì gõ máy, màn hình sáng; đang trực thì cầm cà phê; mới ngoại tuyến thì ghế trống, đèn bàn tắt; ngoại tuyến hơn 30 phút được gom lại thành "N người đã về".
 - Nhắn cho một người: người gửi cầm thư đi đưa rồi quay về. Nhắn cả phòng: thông báo chung. Nhiều tin thì xếp hàng, tin cùng đường đi gộp chung một phong thư.
 - Chồng hồ sơ trên bàn là số file đang giữ, bảng trên tường là việc. Bấm vào người, phòng hoặc bảng để xem chi tiết.

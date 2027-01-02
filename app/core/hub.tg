@@ -20,6 +20,7 @@ class Agent:
     read_to: int
     waiting: int
     ready_until: int
+    since: int
 
     def __init__(self, ident: str, name: str, client: str, project: str) -> None:
         self.ident = ident
@@ -32,9 +33,13 @@ class Agent:
         self.read_to = 0
         self.waiting = 0
         self.ready_until = 0
+        self.since = 0
 
 
 class Message:
+    """`task` and `status` are set on the notes the hub writes when a task moves."""
+    task: int
+    status: str
     ident: int
     project: str
     sender: str
@@ -53,6 +58,8 @@ class Message:
         self.text = text
         self.reply_to = reply_to
         self.at = at
+        self.task = 0
+        self.status = ""
 
 
 class Claim:
@@ -80,6 +87,9 @@ class Task:
     status: str
     note: str
     at: int
+    changed: int
+    accepted: int
+    shared: bool
 
     def __init__(self, ident: int, project: str, title: str, detail: str, by: str, to: str, at: int) -> None:
         self.ident = ident
@@ -91,6 +101,9 @@ class Task:
         self.status = "open"
         self.note = ""
         self.at = at
+        self.changed = at
+        self.accepted = 0
+        self.shared = to == ""
 
 
 class Hub:
@@ -333,8 +346,19 @@ def add_task(hub: Hub, project: str, title: str, detail: str, by: str, to: str, 
     hub.tasks.append(Task(ident, project, clip(title, 300), clip(detail, 4000), by, to, now))
     while len(hub.tasks) > KEEP_TASKS:
         hub.tasks.pop(0)
-    post(hub, project, by, to, "task", "Việc #" + str(ident) + ": " + clip(title, 300), 0, now)
+    task_note(hub, project, by, to, "Việc #" + str(ident) + ": " + clip(title, 300), ident, "new", now)
     return ident
+
+
+def task_note(hub: Hub, project: str, sender: str, to: str, text: str, task: int, status: str, now: int) -> None:
+    post(hub, project, sender, to, "task", text, 0, now)
+    i: int = len(hub.messages) - 1
+    hub.messages[i].task = task
+    hub.messages[i].status = status
+
+
+def unfinished(status: str) -> bool:
+    return status == "open" or status == "accepted" or status == "doing"
 
 
 def find_task(hub: Hub, ident: int) -> int:
@@ -348,24 +372,124 @@ def update_task(hub: Hub, ident: int, status: str, note: str, actor: str, now: i
     i: int = find_task(hub, ident)
     if i < 0:
         return "No task #" + str(ident)
-    if status != "open" and status != "doing" and status != "done" and status != "cancelled":
-        return "status must be open, doing, done or cancelled"
-    if status == "doing" and hub.tasks[i].status == "doing" and hub.tasks[i].to != actor:
+    if not unfinished(status) and status != "done" and status != "cancelled":
+        return "status must be open, accepted, doing, done or cancelled"
+    takes: bool = status == "accepted" or status == "doing"
+    current: str = hub.tasks[i].status
+    if takes and (current == "accepted" or current == "doing") and hub.tasks[i].to != actor:
         return "Task #" + str(ident) + " is already taken by " + hub.tasks[i].to
+    if status == "accepted" and current != "open" and current != "accepted":
+        return "Task #" + str(ident) + " is already " + current
     hub.tasks[i].status = status
-    if status == "doing":
+    hub.tasks[i].changed = now
+    if takes:
         hub.tasks[i].to = actor
+    # Starting or finishing without "accepted" (older clients) still counts as accepting.
+    if status == "open":
+        hub.tasks[i].accepted = 0
+    elif status != "cancelled" and hub.tasks[i].accepted == 0:
+        hub.tasks[i].accepted = now
     if note != "":
         hub.tasks[i].note = clip(note, 2000)
     project: str = hub.tasks[i].project
     by: str = hub.tasks[i].by
-    post(hub, project, actor, "" if by == actor else by, "task", "Việc #" + str(ident) + " → " + status + (": " + clip(note, 400) if note != "" else ""), 0, now)
+    task_note(hub, project, actor, "" if by == actor else by, "Việc #" + str(ident) + " → " + status + (": " + clip(note, 400) if note != "" else ""), ident, status, now)
     return "Task #" + str(ident) + " is now " + status
+
+
+class Room:
+    """Why a project's room is lit: `lit` 2 there is work, 1 only idle agents, 0 nobody."""
+    lit: int
+    why: str
+    left: str
+
+    def __init__(self) -> None:
+        self.lit = 0
+        self.why = ""
+        self.left = ""
+
+
+def room_state(hub: Hub, project: str, now: int) -> Room:
+    """Unfinished tasks light the room, whoever has them; `working` and claims only of agents
+    still here. What an offline agent left is reported, not lit."""
+    online: int = 0
+    working: int = 0
+    left_doing: int = 0
+    for i in range(len(hub.agents)):
+        if hub.agents[i].project != project:
+            continue
+        if agent_state(hub, i, now) == "offline":
+            if hub.agents[i].doing != "":
+                left_doing += 1
+        else:
+            online += 1
+            if hub.agents[i].doing != "":
+                working += 1
+    held: int = 0
+    left_claims: int = 0
+    for claim in hub.claims:
+        if claim.project == project:
+            owner: int = find_agent(hub, claim.agent)
+            if owner < 0 or agent_state(hub, owner, now) == "offline":
+                left_claims += 1
+            else:
+                held += 1
+    tasks: int = 0
+    absent: int = 0
+    for task in hub.tasks:
+        if task.project == project and unfinished(task.status):
+            tasks += 1
+            if task.to != "" and task.to != "user":
+                who: int = find_agent(hub, task.to)
+                if who < 0 or agent_state(hub, who, now) == "offline":
+                    absent += 1
+    room: Room = Room()
+    parts: list[str] = []
+    if tasks > 0:
+        parts.append(str(tasks) + " việc chưa xong" + (" (" + str(absent) + " người nhận vắng)" if absent > 0 else ""))
+    if working > 0:
+        parts.append(str(working) + " AI đang làm")
+    if held > 0:
+        parts.append(str(held) + " file đang giữ")
+    if len(parts) > 0:
+        room.lit = 2
+        room.why = "Sáng: " + " · ".join(parts)
+    elif online > 0:
+        room.lit = 1
+        room.why = "Đèn mờ: " + str(online) + " AI rảnh, không còn việc"
+    else:
+        room.why = "Tắt: không còn việc, không ai ở đây"
+    left: list[str] = []
+    if left_doing > 0:
+        left.append(str(left_doing) + " AI đang làm dở")
+    if left_claims > 0:
+        left.append(str(left_claims) + " file còn giữ")
+    if len(left) > 0:
+        room.left = "⚠ Việc dở bỏ lại: " + ", ".join(left)
+    return room
+
+
+def room_list(hub: Hub, now: int) -> list[str]:
+    names: list[str] = []
+    for a in hub.agents:
+        if a.project not in names:
+            names.append(a.project)
+    for c in hub.claims:
+        if c.project not in names:
+            names.append(c.project)
+    for t in hub.tasks:
+        if t.project not in names:
+            names.append(t.project)
+    out: list[str] = []
+    for name in names:
+        room: Room = room_state(hub, name, now)
+        out.append(js_obj([js_s("project", name), js_i("lit", room.lit), js_s("why", room.why), js_s("left", room.left)]))
+    return out
 
 
 def agent_json(hub: Hub, i: int, now: int) -> str:
     agent: Agent = hub.agents[i]
-    return js_obj([js_s("id", agent.ident), js_s("name", agent.name), js_s("client", agent.client), js_s("project", agent.project), js_s("doing", agent.doing), js_s("state", agent_state(hub, i, now)), js_i("seen", agent.seen)])
+    return js_obj([js_s("id", agent.ident), js_s("name", agent.name), js_s("client", agent.client), js_s("project", agent.project), js_s("doing", agent.doing), js_s("state", agent_state(hub, i, now)), js_i("seen", agent.seen), js_i("since", agent.since)])
 
 
 def snapshot(hub: Hub, now: int) -> str:
@@ -375,27 +499,27 @@ def snapshot(hub: Hub, now: int) -> str:
         agents.append(agent_json(hub, i, now))
     messages: list[str] = []
     for m in hub.messages:
-        messages.append(js_obj([js_i("id", m.ident), js_s("project", m.project), js_s("from", m.sender), js_s("to", m.to), js_s("kind", m.kind), js_s("text", m.text), js_i("reply_to", m.reply_to), js_i("at", m.at)]))
+        messages.append(js_obj([js_i("id", m.ident), js_s("project", m.project), js_s("from", m.sender), js_s("to", m.to), js_s("kind", m.kind), js_s("text", m.text), js_i("reply_to", m.reply_to), js_i("at", m.at), js_i("task", m.task), js_s("status", m.status)]))
     claims: list[str] = []
     for c in hub.claims:
         claims.append(js_obj([js_s("project", c.project), js_s("path", c.path), js_s("agent", c.agent), js_s("note", c.note), js_i("at", c.at)]))
     tasks: list[str] = []
     for t in hub.tasks:
-        tasks.append(js_obj([js_i("id", t.ident), js_s("project", t.project), js_s("title", t.title), js_s("detail", t.detail), js_s("by", t.by), js_s("to", t.to), js_s("status", t.status), js_s("note", t.note), js_i("at", t.at)]))
-    return js_obj([js_i("revision", hub.revision), js_i("now", now), "\"agents\":" + js_list(agents), "\"messages\":" + js_list(messages), "\"claims\":" + js_list(claims), "\"tasks\":" + js_list(tasks)])
+        tasks.append(js_obj([js_i("id", t.ident), js_s("project", t.project), js_s("title", t.title), js_s("detail", t.detail), js_s("by", t.by), js_s("to", t.to), js_s("status", t.status), js_s("note", t.note), js_i("at", t.at), js_i("changed", t.changed), js_i("accepted", t.accepted), js_b("shared", t.shared)]))
+    return js_obj([js_i("revision", hub.revision), js_i("now", now), "\"agents\":" + js_list(agents), "\"messages\":" + js_list(messages), "\"claims\":" + js_list(claims), "\"tasks\":" + js_list(tasks), "\"rooms\":" + js_list(room_list(hub, now))])
 
 
 def save_text(hub: Hub) -> str:
     """The state as JSON, one record a line, for the data file."""
     lines: list[str] = []
     for a in hub.agents:
-        lines.append(js_obj([js_s("t", "a"), js_s("id", a.ident), js_s("name", a.name), js_s("client", a.client), js_s("project", a.project), js_s("doing", a.doing), js_s("session", a.session), js_i("seen", a.seen), js_i("read", a.read_to)]))
+        lines.append(js_obj([js_s("t", "a"), js_s("id", a.ident), js_s("name", a.name), js_s("client", a.client), js_s("project", a.project), js_s("doing", a.doing), js_s("session", a.session), js_i("seen", a.seen), js_i("read", a.read_to), js_i("since", a.since)]))
     for m in hub.messages:
-        lines.append(js_obj([js_s("t", "m"), js_i("id", m.ident), js_s("project", m.project), js_s("from", m.sender), js_s("to", m.to), js_s("kind", m.kind), js_s("text", m.text), js_i("reply", m.reply_to), js_i("at", m.at)]))
+        lines.append(js_obj([js_s("t", "m"), js_i("id", m.ident), js_s("project", m.project), js_s("from", m.sender), js_s("to", m.to), js_s("kind", m.kind), js_s("text", m.text), js_i("reply", m.reply_to), js_i("at", m.at), js_i("task", m.task), js_s("status", m.status)]))
     for c in hub.claims:
         lines.append(js_obj([js_s("t", "c"), js_s("project", c.project), js_s("path", c.path), js_s("agent", c.agent), js_s("note", c.note), js_i("at", c.at)]))
     for k in hub.tasks:
-        lines.append(js_obj([js_s("t", "k"), js_i("id", k.ident), js_s("project", k.project), js_s("title", k.title), js_s("detail", k.detail), js_s("by", k.by), js_s("to", k.to), js_s("status", k.status), js_s("note", k.note), js_i("at", k.at)]))
+        lines.append(js_obj([js_s("t", "k"), js_i("id", k.ident), js_s("project", k.project), js_s("title", k.title), js_s("detail", k.detail), js_s("by", k.by), js_s("to", k.to), js_s("status", k.status), js_s("note", k.note), js_i("at", k.at), js_i("changed", k.changed), js_i("accepted", k.accepted), js_b("shared", k.shared)]))
     return "\n".join(lines) + "\n"
 
 
@@ -414,10 +538,14 @@ def load_text(hub: Hub, text: str) -> None:
             a.session = o.text("session", "")
             a.seen = o.integer("seen", 0)
             a.read_to = o.integer("read", 0)
+            a.since = o.integer("since", 0)
             hub.agents.append(a)
         elif kind == "m":
             ident: int = o.integer("id", 0)
-            hub.messages.append(Message(ident, o.text("project", ""), o.text("from", ""), o.text("to", ""), o.text("kind", ""), o.text("text", ""), o.integer("reply", 0), o.integer("at", 0)))
+            message: Message = Message(ident, o.text("project", ""), o.text("from", ""), o.text("to", ""), o.text("kind", ""), o.text("text", ""), o.integer("reply", 0), o.integer("at", 0))
+            message.task = o.integer("task", 0)
+            message.status = o.text("status", "")
+            hub.messages.append(message)
             if ident >= hub.next_message:
                 hub.next_message = ident + 1
         elif kind == "c":
@@ -427,6 +555,10 @@ def load_text(hub: Hub, text: str) -> None:
             task: Task = Task(number, o.text("project", ""), o.text("title", ""), o.text("detail", ""), o.text("by", ""), o.text("to", ""), o.integer("at", 0))
             task.status = o.text("status", "open")
             task.note = o.text("note", "")
+            task.changed = o.integer("changed", task.at)
+            # A state file from before "accepted": whatever left "open" had been accepted.
+            task.accepted = o.integer("accepted", task.at if task.status == "doing" or task.status == "done" else 0)
+            task.shared = o.raw("shared", "false") == "true"
             hub.tasks.append(task)
             if number >= hub.next_task:
                 hub.next_task = number + 1

@@ -1,7 +1,7 @@
 """The MCP side: JSON-RPC requests from the AI clients and the tools they call."""
 from tigr_json import parse_object, parse_array, JsonObject, JsonArray
 from app.core.jsonw import js_str, js_obj, js_list, js_s, js_i, js_b, js_r
-from app.core.hub import Hub, find_agent, agent_of_session, resolve_agent, join, post, unread, has_unread, has_reply, holders, claim_path, release_path, add_task, find_task, update_task, agent_state, clip
+from app.core.hub import Hub, find_agent, agent_of_session, resolve_agent, join, post, unread, has_unread, has_reply, holders, claim_path, release_path, add_task, find_task, update_task, agent_state, clip, unfinished
 
 VERSION: str = "0.1.0"
 # Codex cuts a tool call off after 60 s unless configured otherwise.
@@ -69,7 +69,7 @@ def tool_list() -> str:
     tools.append(tool("release", "Give back what you reserved.", [prop("path", "string", "One path; omit for all of yours")], []))
     tools.append(tool("who_has", "Who is holding or editing a path, in any project.", [prop("path", "string", "File, folder or \".\""), prop("project", "string", "Limit to one project")], ["path"]))
     tools.append(tool("task_create", "Create a task, for a given agent or for whoever is free.", [prop("title", "string", "Short title"), prop("detail", "string", "What to do and how to check it"), prop("to", "string", "Agent id; omit for anyone")], ["title"]))
-    tools.append(tool("task_update", "Take (doing), finish (done), reopen (open) or cancel a task.", [prop("id", "integer", "Task number"), prop("status", "string", "open, doing, done or cancelled"), prop("note", "string", "Result or reason")], ["id", "status"]))
+    tools.append(tool("task_update", "Acknowledge (accepted), start (doing), finish (done), reopen (open) or cancel a task.", [prop("id", "integer", "Task number"), prop("status", "string", "open, accepted, doing, done or cancelled"),prop("note", "string", "Result or reason")], ["id", "status"]))
     return js_obj([js_r("tools", js_list(tools))])
 
 
@@ -89,7 +89,7 @@ def status_text(hub: Hub, project: str, now: int) -> str:
             lines.append("- " + claim.path + " by " + claim.agent + " in " + claim.project + (" (" + claim.note + ")" if claim.note != "" else ""))
     lines.append("Tasks not finished:")
     for task in hub.tasks:
-        if (project == "*" or task.project == project) and (task.status == "open" or task.status == "doing"):
+        if (project == "*" or task.project == project) and unfinished(task.status):
             who: str = task.to if task.to != "" else "anyone"
             lines.append("- #" + str(task.ident) + " [" + task.status + "] " + task.title + " -> " + who + (" | " + task.detail if task.detail != "" else ""))
     lines.append("Recent:")
@@ -150,6 +150,7 @@ def call_tool(hub: Hub, name: str, args: JsonObject, session: str, now: int, rep
         reply.body = tool_result(rid, with_news(hub, ident, status_text(hub, mine if wanted == "" else wanted, now)), False)
     elif name == "working":
         hub.agents[me].doing = clip(args.text("doing", ""), 300)
+        hub.agents[me].since = now
         hub.revision += 1
         reply.body = tool_result(rid, with_news(hub, ident, "OK"), False)
     elif name == "say" or name == "ask":

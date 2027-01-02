@@ -1,7 +1,7 @@
 """The hub, the MCP calls and the HTTP parser, without sockets."""
 import sys
 from tigr_json import parse_object, JsonObject
-from app.core.hub import Hub, holders, save_text, load_text, snapshot, has_unread, agent_of_session
+from app.core.hub import Hub, holders, save_text, load_text, snapshot, has_unread, agent_of_session, room_state
 from app.core.mcp import Reply, handle_rpc, wait_over, finish_wait
 from app.core.http import parse_request, Request, host_allowed, origin_allowed, private_ip, ipv4_value, valid_utf8, response
 from app.core.jsonw import js_str
@@ -28,6 +28,72 @@ def bytes_of(text: str) -> list[u8]:
     out: list[u8] = text.encode_utf8z()
     out.pop()
     return out
+
+
+def rooms() -> None:
+    """When is a project's room lit. An agent is offline 180 s after its last call."""
+    t: int = 1000000
+    later: int = t + 1000
+    hub: Hub = Hub()
+    call(hub, "a", "hello", "{\"project\":\"p\",\"name\":\"a\"}", t)
+    call(hub, "b", "hello", "{\"project\":\"p\",\"name\":\"b\"}", t)
+    check("idle room is dim", room_state(hub, "p", t).lit == 1)
+    check("empty room is dark", room_state(hub, "p", later).lit == 0 and room_state(hub, "p", later).left == "")
+
+    call(hub, "a", "working", "{\"doing\":\"x\"}", t)
+    check("working lights", room_state(hub, "p", t).lit == 2 and room_state(hub, "p", t).why.find("1 AI đang làm") >= 0)
+    check("old working does not light", room_state(hub, "p", later).lit == 0 and room_state(hub, "p", later).left.find("1 AI đang làm dở") >= 0)
+    call(hub, "a", "working", "{\"doing\":\"\"}", t)
+
+    call(hub, "a", "claim", "{\"paths\":[\"src\"]}", t)
+    check("claim lights", room_state(hub, "p", t).lit == 2 and room_state(hub, "p", t).why.find("1 file đang giữ") >= 0)
+    check("old claim does not light", room_state(hub, "p", later).lit == 0 and room_state(hub, "p", later).left.find("1 file còn giữ") >= 0)
+    call(hub, "a", "release", "{}", t)
+
+    call(hub, "a", "task_create", "{\"title\":\"one\",\"to\":\"b\"}", t)
+    call(hub, "a", "task_create", "{\"title\":\"two\"}", t)
+    check("open task lights, receiver away", room_state(hub, "p", later).lit == 2 and room_state(hub, "p", later).why.find("2 việc chưa xong (1 người nhận vắng)") >= 0)
+    call(hub, "b", "task_update", "{\"id\":1,\"status\":\"accepted\"}", t)
+    call(hub, "a", "task_update", "{\"id\":2,\"status\":\"cancelled\"}", t)
+    check("accepted task lights", room_state(hub, "p", later).lit == 2)
+    call(hub, "b", "task_update", "{\"id\":1,\"status\":\"done\"}", t)
+    check("last task done: dim while someone is here", room_state(hub, "p", t).lit == 1 and room_state(hub, "p", t).why.find("không còn việc") >= 0)
+    check("last task done: dark once they left", room_state(hub, "p", later).lit == 0)
+    check("rooms in snapshot", snapshot(hub, t).find("\"rooms\":[{\"project\":\"p\",\"lit\":1,") >= 0)
+
+
+def life() -> None:
+    """Given, accepted, started, done; older clients skip "accepted"; old state files load."""
+    t: int = 1000000
+    hub: Hub = Hub()
+    call(hub, "a", "hello", "{\"project\":\"p\",\"name\":\"a\"}", t)
+    call(hub, "b", "hello", "{\"project\":\"p\",\"name\":\"b\"}", t)
+    call(hub, "c", "hello", "{\"project\":\"p\",\"name\":\"c\"}", t)
+    call(hub, "a", "task_create", "{\"title\":\"one\",\"to\":\"b\"}", t)
+    last: int = len(hub.messages) - 1
+    check("giving is noted", hub.messages[last].task == 1 and hub.messages[last].status == "new" and not hub.tasks[0].shared)
+    check("accept", has(call(hub, "b", "task_update", "{\"id\":1,\"status\":\"accepted\"}", t + 1), "now accepted"))
+    last = len(hub.messages) - 1
+    check("giver is told", hub.messages[last].to == "a" and hub.messages[last].status == "accepted" and hub.tasks[0].accepted == t + 1)
+    check("accepted is taken", has(call(hub, "c", "task_update", "{\"id\":1,\"status\":\"doing\"}", t), "already taken"))
+    check("unfinished in status", has(call(hub, "c", "status", "{}", t), "#1 [accepted]"))
+    call(hub, "b", "task_update", "{\"id\":1,\"status\":\"doing\"}", t + 2)
+    check("start keeps the accept time", hub.tasks[0].accepted == t + 1 and hub.tasks[0].changed == t + 2)
+    check("no going back", has(call(hub, "b", "task_update", "{\"id\":1,\"status\":\"accepted\"}", t), "already doing"))
+    call(hub, "a", "task_create", "{\"title\":\"two\"}", t)
+    call(hub, "c", "task_update", "{\"id\":2,\"status\":\"doing\"}", t + 3)
+    check("old client: doing counts as accepted", hub.tasks[1].shared and hub.tasks[1].accepted == t + 3 and hub.tasks[1].to == "c")
+    call(hub, "c", "task_update", "{\"id\":2,\"status\":\"open\"}", t + 4)
+    check("returned is not accepted", hub.tasks[1].accepted == 0)
+
+    again: Hub = Hub()
+    load_text(again, save_text(hub))
+    check("task fields saved", again.tasks[0].accepted == t + 1 and again.tasks[0].changed == t + 2 and again.tasks[1].shared)
+    check("note fields saved", again.messages[len(again.messages) - 1].task == 2 and again.messages[len(again.messages) - 1].status == "open")
+
+    old: Hub = Hub()
+    load_text(old, "{\"t\":\"k\",\"id\":5,\"project\":\"p\",\"title\":\"x\",\"detail\":\"\",\"by\":\"a\",\"to\":\"b\",\"status\":\"doing\",\"note\":\"\",\"at\":77}\n{\"t\":\"m\",\"id\":1,\"project\":\"p\",\"from\":\"a\",\"to\":\"b\",\"kind\":\"task\",\"text\":\"x\",\"reply\":0,\"at\":77}\n")
+    check("old state loads", old.tasks[0].accepted == 77 and old.tasks[0].changed == 77 and not old.tasks[0].shared and old.messages[0].task == 0 and old.messages[0].status == "")
 
 
 def main() -> int:
@@ -96,6 +162,9 @@ def main() -> int:
     load_text(old, "{\"t\":\"a\",\"id\":\"an-giao-di-n\",\"name\":\"an-giao-diện\",\"client\":\"codex\",\"project\":\"demo\",\"doing\":\"\",\"session\":\"o1\",\"seen\":1,\"read\":0}\n")
     call(old, "o2", "hello", "{\"project\":\"demo\",\"name\":\"an-giao-diện\"}", now)
     check("saved id kept", len(old.agents) == 1 and agent_of_session(old, "o2") == "an-giao-di-n")
+
+    rooms()
+    life()
 
     ready: Request = parse_request(bytes_of("POST /mcp?x=1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\nContent-Length: 4\r\nMcp-Session-Id: abc\r\n\r\nđ{}"))
     check("request", ready.state == 1 and ready.path == "/mcp" and ready.query == "x=1" and ready.session == "abc" and ready.body == "đ{}")

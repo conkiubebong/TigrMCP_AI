@@ -5,7 +5,9 @@ agents only reaches `fillText` and `textContent`. The script has no backslashes,
 
 OFFICE_JS: str = """"use strict";
 var Office = (function () {
-  var GAP = 24, DESK_W = 124, DESK_H = 122, HEAD = 78, FOOT = 34, TOP = 104;
+  var GAP = 24, DESK_W = 124, DESK_H = 122, HEAD = 112, FOOT = 34, TOP = 104;
+  var STEP = {"new": ["Đang giao", "#ff5a5f"], accepted: ["Đã nhận", "#8e6bd8"], doing: ["Đang làm", "#d98a00"], done: ["Xong", "#1f9d55"], cancelled: ["Đã huỷ", "#70768a"], open: ["Trả lại", "#3f7ad9"]};
+  var reports = [], said = new Map(), sheet, sheetKey = "";
   var RECENT = 1800, RECENT_MAX = 6, WALKERS = 3, QUEUE = 40, SPEED = 300;
   var cv, ctx, panel, tip, built = false, timer = 0, frame = 0, running = false;
   var rooms = [], desks = new Map(), byProject = new Map(), hits = [], walkers = [], pending = [], shouts = [], notes = [];
@@ -18,7 +20,9 @@ var Office = (function () {
     "#drawer{position:fixed;right:0;top:0;bottom:0;width:min(380px,92vw);overflow-y:auto;background:var(--card);border-left:1px solid var(--line);box-shadow:-8px 0 30px rgba(0,0,0,.35);padding:14px 16px;z-index:5;overflow-wrap:anywhere}" +
     "#drawer h3{margin:16px 0 6px;font-size:12px;text-transform:uppercase;color:var(--dim)}" +
     "#drawer .item{border-top:1px solid var(--line);padding:6px 0;white-space:pre-wrap}" +
-    "#drawer .link{cursor:pointer}#drawer .link:hover{color:var(--accent)}";
+    "#drawer .link{cursor:pointer}#drawer .link:hover{color:var(--accent)}" +
+    "#reports{margin-top:18px}#reports .card{margin-bottom:12px}#reports .cols{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));margin-top:8px}" +
+    "#reports h4{margin:0 0 4px;font-size:12px;text-transform:uppercase}#reports .line{border-top:1px solid var(--line);padding:4px 0;font-size:13px;overflow-wrap:anywhere}#reports .warn{color:var(--busy)}";
 
   function build() {
     if (built) return;
@@ -26,11 +30,13 @@ var Office = (function () {
     var style = el("style", "", CSS); document.head.appendChild(style);
     var root = $("office");
     var bar = el("div", "bar dim");
-    ["Phòng sáng: có người đang làm", "Đèn mờ: đang trực hoặc rảnh", "Tối: không ai ở đó", "Bấm vào người, phòng, bảng việc để xem chi tiết"].forEach(function (t) { bar.appendChild(el("span", "", t)); });
+    ["Phòng sáng: còn việc", "Đèn mờ: có người nhưng hết việc", "Tối: không còn việc, không ai", "Bấm vào người, phòng, bảng việc để xem chi tiết"].forEach(function (t) { bar.appendChild(el("span", "", t)); });
+    var jump = el("button", "", "📋 Báo cáo"); jump.onclick = function () { sheet.scrollIntoView(); }; bar.appendChild(jump);
     tip = el("b", "", ""); bar.appendChild(tip);
     cv = el("canvas"); cv.setAttribute("role", "img"); cv.setAttribute("aria-label", "Văn phòng của các AI: mỗi dự án một phòng");
     panel = el("aside"); panel.id = "drawer"; panel.hidden = true;
-    root.appendChild(bar); root.appendChild(cv); root.appendChild(panel);
+    sheet = el("div"); sheet.id = "reports";
+    root.appendChild(bar); root.appendChild(cv); root.appendChild(sheet); root.appendChild(panel);
     ctx = cv.getContext("2d");
     cv.addEventListener("click", function (e) { var h = hit(e); if (h) show(h.kind, h.key); else close(); });
     cv.addEventListener("mousemove", function (e) { cv.style.cursor = hit(e) ? "pointer" : "default"; });
@@ -47,6 +53,7 @@ var Office = (function () {
   /* Where every room and desk is. People keep their places: desks are ordered by id. */
   function layout() {
     var agents = group(data.agents), claims = group(data.claims), tasks = group(data.tasks);
+    var states = group(data.rooms || []);
     var list = projects().filter(function (p) { return !chosen() || p === chosen(); }).map(function (p) {
       var people = agents.get(p) || [];
       var online = people.filter(function (a) { return a.state !== "offline"; });
@@ -54,7 +61,8 @@ var Office = (function () {
       var seated = online.concat(recent).sort(function (a, b) { return a.id < b.id ? -1 : 1; });
       var busy = online.filter(function (a) { return a.state === "busy"; }).length;
       var ready = online.filter(function (a) { return a.state === "ready"; }).length;
-      return {name: p, seated: seated, online: online.length, busy: busy, ready: ready, gone: people.length - seated.length, claims: claims.get(p) || [], tasks: tasks.get(p) || [], lit: busy ? 2 : online.length ? 1 : 0};
+      var now = (states.get(p) || [{lit: 0, why: "Tắt: không còn việc, không ai ở đây", left: ""}])[0];
+      return {name: p, seated: seated, online: online.length, busy: busy, ready: ready, gone: people.length - seated.length, claims: claims.get(p) || [], tasks: tasks.get(p) || [], lit: now.lit, why: now.why, left: now.left};
     });
     list.sort(function (a, b) { return (b.lit - a.lit) || (b.seated.length - a.seated.length) || (a.name < b.name ? -1 : 1); });
 
@@ -78,7 +86,7 @@ var Office = (function () {
         d.aisle = d.y + 48; desks.set(a.id, d);
         people.push({kind: "agent", key: a.id, x: d.x - 52, y: d.y - 56, w: 104, h: 100});
       });
-      boards.push({kind: "board", key: room.name, x: room.x + room.w - 112, y: room.y + 8, w: 104, h: 58});
+      boards.push({kind: "board", key: room.name, x: room.x + room.w - 144, y: room.y + 8, w: 136, h: 58});
       if (room.claims.length) extras.push({kind: "room", key: room.name, x: room.x + 8, y: room.y + room.h - 28, w: room.w - 16, h: 24});
       rooms.push(room); byProject.set(room.name, room);
     });
@@ -168,18 +176,18 @@ var Office = (function () {
       for (var f = 0; f < Math.min(held, 5); f++) box(x - 33 + (f % 2) * 2, y - 5 - f * 4, 17, 4, 1, ["#f5a623", "#5b8def", "#2ecc71", "#ff5a5f", "#b57edc"][f]);
       words("×" + held, x - 24, y - 8 - Math.min(held, 5) * 4, 10, ink, 30, "center", true);
     }
-    if (d.room.tasks.some(function (k) { return k.status === "doing" && k.to === a.id; })) { box(x + 40, y - 34, 11, 11, 1, "#ffe26a"); line(x + 42, y - 30, x + 49, y - 30, "#8a7420", 1); line(x + 42, y - 27, x + 47, y - 27, "#8a7420", 1); }
+    if (d.room.tasks.some(function (k) { return (k.status === "doing" || k.status === "accepted") && k.to === a.id; })) { box(x + 40, y - 34, 11, 11, 1, "#ffe26a"); line(x + 42, y - 30, x + 49, y - 30, "#8a7420", 1); line(x + 42, y - 27, x + 47, y - 27, "#8a7420", 1); }
     ctx.font = "600 12px " + FONT;
     var name = cut(a.name, d.col - 24), dot = x - ctx.measureText(name).width / 2 - 4;
     circle(dot, y + 31, 3.5, state === "busy" ? "#f5a623" : state === "ready" ? "#2ecc71" : state === "idle" ? "#5b8def" : "#6d748a");
     words(name, x + 4, y + 35, 12, ink, d.col - 16, "center", true);
-    words(!on ? "ngoại tuyến" : away ? "đang đi đưa thư" : a.doing || stateText(state), x, y + 48, 10, faint, d.col - 10, "center");
+    words(!on ? (a.doing ? "⚠ bỏ dở: " + a.doing : "ngoại tuyến") : away ? "đang đi đưa thư" : a.doing || stateText(state), x, y + 48, 10, faint, d.col - 10, "center");
   }
 
   function board(room) {
-    var x = room.x + room.w - 112, y = room.y + 8;
-    box(x, y, 104, 58, 4, "#8d6e4b"); box(x + 3, y + 3, 98, 52, 2, room.lit ? "#f7f4ea" : "#4a5068");
-    [["open", "chờ", "#ff8f92"], ["doing", "làm", "#ffe26a"], ["done", "xong", "#8fe3ae"]].forEach(function (col, i) {
+    var x = room.x + room.w - 144, y = room.y + 8;
+    box(x, y, 136, 58, 4, "#8d6e4b"); box(x + 3, y + 3, 130, 52, 2, room.lit ? "#f7f4ea" : "#4a5068");
+    [["open", "giao", "#ff8f92"], ["accepted", "nhận", "#c9b1f2"], ["doing", "làm", "#ffe26a"], ["done", "xong", "#8fe3ae"]].forEach(function (col, i) {
       var list = room.tasks.filter(function (k) { return k.status === col[0]; }), cx = x + 5 + i * 32;
       words(col[1] + " " + (list.length > 99 ? "99+" : list.length), cx + 15, y + 14, 9, room.lit ? "#333" : "#d5d9e6", 32, "center", true);
       for (var n = 0; n < Math.min(list.length, 6); n++) box(cx + 3 + (n % 2) * 13, y + 19 + Math.floor(n / 2) * 11, 11, 9, 1, col[2]);
@@ -199,9 +207,11 @@ var Office = (function () {
     }
     ctx.restore();
     var ink = lit ? "#232735" : "#c3c9da", faint = lit ? "#5d6376" : "#7b839c";
-    words(room.name, x + 12, y + 30, 16, ink, w - 136, "left", true);
+    words(room.name, x + 12, y + 30, 16, ink, w - 168, "left", true);
     var count = room.online ? room.busy + " đang làm · " + room.ready + " đang trực · " + (room.online - room.busy - room.ready) + " rảnh" : "không ai ở đây";
-    words(count, x + 12, y + 49, 11, faint, w - 132);
+    words(count, x + 12, y + 49, 11, faint, w - 164);
+    words(room.why, x + 12, y + 84, 11, ink, w - 20, "left", true);
+    if (room.left) words(room.left, x + 12, y + 100, 11, lit ? "#a4590a" : "#f5a623", w - 20);
     board(room);
     room.seated.forEach(function (a) { desk(desks.get(a.id), t, away.has(a.id)); });
     box(x - 4, y + h - 40, 5, 32, 1, "#2a3042");
@@ -239,8 +249,9 @@ var Office = (function () {
     return {x: pts[pts.length - 1][0], y: pts[pts.length - 1][1]};
   }
 
-  /* Desk of an agent, or the door of its room if it has none on screen. */
+  /* Desk of an agent, or the door of its room if it has none on screen. "board:" is the task board. */
   function spot(id, project) {
+    if (id === "board:") { var r = byProject.get(project); if (r) return {room: r, x: r.x + r.w - 76, y: r.y + HEAD - 6, aisle: r.y + HEAD - 6, col: 40}; }
     var d = desks.get(id);
     if (d) return d;
     var a = agent(id), room = byProject.get(a ? a.project : project);
@@ -249,7 +260,7 @@ var Office = (function () {
   }
 
   function walker(w, now) {
-    var a = spot(w.msg.from, w.msg.project), b = spot(w.msg.to, w.msg.project), pts = route(a, b);
+    var a = spot(w.msg.from, w.msg.project), b = spot(w.to, w.msg.project), pts = route(a, b);
     if (!w.go) w.go = Math.max(700, Math.min(2800, length(pts) / SPEED * 1000)) / w.speed;
     var age = now - w.start, hand = 1100 / w.speed, p, carrying = true;
     if (age < w.go) p = along(pts, age / w.go);
@@ -260,12 +271,31 @@ var Office = (function () {
     ctx.beginPath(); ctx.ellipse(x, y + 12, 14, 4, 0, 0, 7); ctx.fillStyle = "rgba(0,0,0,.25)"; ctx.fill();
     line(x - 5, y - 2, x - 5 - step, y + 11, "#262a38", 5); line(x + 5, y - 2, x + 5 + step, y + 11, "#262a38", 5);
     person(x, y, w.msg.from, moving ? Math.abs(step) * -.25 : 0);
-    if (carrying) envelope(x + 13, y - 14 - (handing ? 8 : 0), w.count, w.msg.kind);
+    if (carrying) { if (w.tag) paper(x + 13, y - 14 - (handing ? 8 : 0), w.tint); else envelope(x + 13, y - 14 - (handing ? 8 : 0), w.count, w.msg.kind); }
     ctx.font = "600 11px " + FONT;
-    var name = cut(label(w.msg.from) + " → " + label(w.msg.to), 170), half = ctx.measureText(name).width / 2 + 6;
-    box(x - half, y + 15, half * 2, 16, 8, "rgba(20,23,34,.88)"); words(name, x, y + 27, 11, "#fff", 180, "center", true);
-    if (handing) bubble(x, y - 58, w.msg.text, 220);
+    var name = cut((w.tag ? w.tag + " · " : "") + label(w.msg.from) + (w.to === "board:" ? " → bảng việc" : " → " + label(w.to)), 210), half = ctx.measureText(name).width / 2 + 6;
+    box(x - half, y + 15, half * 2, 16, 8, w.tint || "rgba(20,23,34,.88)"); words(name, x, y + 27, 11, "#fff", 220, "center", true);
+    if (handing) bubble(x, y - 58, w.text, 220);
     return age < w.go * 2 + hand;
+  }
+
+  function paper(x, y, tint) {
+    box(x - 8, y - 11, 16, 21, 2, "#fff"); box(x - 8, y - 11, 16, 5, [2, 2, 0, 0], tint);
+    for (var i = 0; i < 3; i++) line(x - 5, y - 2 + i * 4, x + 5, y - 2 + i * 4, "#8b91a3", 1);
+  }
+
+  /* A short report over a desk: what was just taken, started or finished. */
+  function report(r, now) {
+    var d = spot(r.id, r.project);
+    ctx.font = "600 11px " + FONT;
+    var s = cut(r.text, 200), w = ctx.measureText(s).width + 14, left = Math.max(4, Math.min(width - w - 4, d.x - w / 2));
+    box(left, d.y - 80, w, 19, 6, r.tint); words(s, left + 7, d.y - 66, 11, "#fff", 210, "left", true);
+    return now < r.until;
+  }
+  function tell(id, project, text, tint) {
+    reports = reports.filter(function (r) { return r.id !== id; });
+    reports.push({id: id, project: project, text: text, tint: tint, until: performance.now() + 5000});
+    if (reports.length > 20) reports.shift();
   }
 
   function shout(s, now) {
@@ -276,10 +306,10 @@ var Office = (function () {
     }
     words("📢", from.x + 22, from.y - 48, 20, "#000", 40, "center");
     if (room) {
-      box(room.x + 8, room.y + 56, room.w - 16, 22, 6, "#ff5a5f");
-      words("📢 " + label(s.msg.from) + (s.count > 1 ? " (" + s.count + " tin)" : "") + ": " + s.msg.text, room.x + 16, room.y + 71, 12, "#fff", room.w - 32, "left", true);
+      box(room.x + 8, room.y + HEAD - 24, room.w - 16, 22, 6, s.tint || "#ff5a5f");
+      words("📢 " + (s.tag ? s.tag + " · " : "") + label(s.msg.from) + (s.count > 1 ? " (" + s.count + " tin)" : "") + ": " + s.text, room.x + 16, room.y + HEAD - 9, 12, "#fff", room.w - 32, "left", true);
       room.seated.forEach(function (a) { var d = desks.get(a.id); if (a.id !== s.msg.from && a.state !== "offline") words("!", d.x + 14, d.y - 46 + Math.sin(now / 110) * 2, 16, "#e5383b", 20, "center", true); });
-    } else bubble(from.x, from.y - 58, s.msg.text, 240);
+    } else bubble(from.x, from.y - 58, s.text, 240);
     return age < 3200 / s.speed;
   }
 
@@ -299,12 +329,14 @@ var Office = (function () {
     var r = cv.getBoundingClientRect(), top = Math.max(0, -r.top) - 40, bottom = Math.min(height, window.innerHeight - r.top) + 40;
     ctx.clearRect(0, 0, width, height);
     var away = new Set(); walkers.forEach(function (w) { away.add(w.msg.from); });
+    reports = reports.filter(function (r) { return now < r.until; });
     if (top < TOP) reception(t, away);
     rooms.forEach(function (room) { if (room.y < bottom && room.y + room.h > top) drawRoom(room, t, away); });
     if (!rooms.length) words("Chưa có AI nào vào. Thêm MCP vào Claude Code hoặc Codex rồi bảo nó gọi hello.", width / 2, TOP + 60, 13, "#fff", width - 40, "center");
     walkers = walkers.filter(function (w) { return walker(w, now); });
     shouts = shouts.filter(function (s) { return shout(s, now); });
-    notes = notes.filter(function (n) { var b = spot(n.msg.to, n.msg.project); envelope(b.x - 20, b.y - 50, n.count, n.msg.kind); bubble(b.x, b.y - 66, label(n.msg.from) + ": " + n.msg.text, 220); return now < n.until; });
+    notes = notes.filter(function (n) { var b = spot(n.to || n.msg.from, n.msg.project); envelope(b.x - 20, b.y - 50, n.count, n.msg.kind); bubble(b.x, b.y - 66, (n.tag ? n.tag + " · " : "") + label(n.msg.from) + ": " + n.text, 220); return now < n.until; });
+    reports.forEach(function (r) { report(r, now); });
   }
 
   /* Starts what can start; the rest waits its turn. */
@@ -312,14 +344,15 @@ var Office = (function () {
     var speed = pending.length > 6 ? 2 : 1;
     for (var i = 0; i < pending.length; i++) {
       var p = pending[i], m = p.msg;
-      if (still.matches) { if (notes.length >= WALKERS) break; notes.push({msg: m, count: p.count, until: now + 3000}); }
-      else if (!m.to) {
+      p.start = now; p.speed = speed; p.go = 0;
+      if (still.matches) { if (notes.length >= WALKERS) break; p.until = now + 3000; notes.push(p); }
+      else if (!p.to) {
         if (shouts.some(function (s) { return s.msg.project === m.project; }) || walkers.some(function (w) { return w.msg.from === m.from; })) continue;
-        shouts.push({msg: m, count: p.count, start: now, speed: speed});
+        shouts.push(p);
       } else {
         var occupied = function (x) { return x.msg.from === m.from; };
         if (walkers.length >= WALKERS || walkers.some(occupied) || shouts.some(occupied)) continue;
-        walkers.push({msg: m, count: p.count, start: now, speed: speed, go: 0});
+        walkers.push(p);
       }
       pending.splice(i, 1); i--;
     }
@@ -335,10 +368,11 @@ var Office = (function () {
     var now = performance.now();
     next(now); paint(now);
     var moving = walkers.length || shouts.length;
+    /* reports are still: the normal pace is enough */
     timer = setTimeout(function () { timer = 0; frame = requestAnimationFrame(loop); }, moving ? 16 : still.matches ? 500 : 90);
   }
 
-  function halt() { running = false; clearTimeout(timer); cancelAnimationFrame(frame); timer = 0; walkers = []; shouts = []; notes = []; pending = []; skipped = 0; }
+  function halt() { running = false; clearTimeout(timer); cancelAnimationFrame(frame); timer = 0; walkers = []; shouts = []; notes = []; pending = []; reports = []; said = new Map(); skipped = 0; }
 
   /* ---------- detail drawer ---------- */
   function close() { open = null; openKey = ""; if (panel) panel.hidden = true; }
@@ -381,7 +415,7 @@ var Office = (function () {
       panel.appendChild(el("h2", "", (open.kind === "board" ? "Bảng việc " : "Phòng ") + p));
       var tasks = data.tasks.filter(here).reverse();
       if (open.kind === "board") {
-        [["doing", "Đang làm"], ["open", "Chờ nhận"], ["done", "Xong"], ["cancelled", "Đã huỷ"]].forEach(function (s) { section(s[1], tasks.filter(function (k) { return k.status === s[0]; }).map(taskItem)); });
+        [["doing", "Đang làm"], ["accepted", "Đã nhận"], ["open", "Đang giao"], ["done", "Xong"], ["cancelled", "Đã huỷ"]].forEach(function (s) { section(s[1], tasks.filter(function (k) { return k.status === s[0]; }).map(taskItem)); });
         if (!tasks.length) panel.appendChild(el("div", "item dim", "Chưa có việc nào."));
       } else {
         var people = data.agents.filter(here).sort(function (x, y) { return y.seen - x.seen; });
@@ -389,36 +423,100 @@ var Office = (function () {
         section("Đang ở đây", people.filter(function (a) { return a.state !== "offline"; }).map(person));
         section("Đã về", people.filter(function (a) { return a.state === "offline"; }).map(person));
         section("File đang giữ", data.claims.filter(here).map(claimItem));
-        section("Việc chưa xong", tasks.filter(function (k) { return k.status === "open" || k.status === "doing"; }).map(taskItem));
+        section("Việc chưa xong", tasks.filter(function (k) { return k.status === "open" || k.status === "accepted" || k.status === "doing"; }).map(taskItem));
         section("Thư gần đây", mail.filter(here).slice(-8).reverse().map(mailItem));
       }
     }
     panel.scrollTop = scroll;
   }
 
+  /* The written report, room by room: what is the state now, not only what just happened. */
+  function writeReports() {
+    var key = data.revision + "|" + chosen() + "|" + Math.floor(data.now / 60) + "|" + JSON.stringify(data.rooms || []);
+    if (key === sheetKey) return;
+    sheetKey = key; sheet.textContent = "";
+    sheet.appendChild(el("h2", "", "Báo cáo theo phòng"));
+    var any = false;
+    rooms.forEach(function (room) {
+      var tasks = room.tasks.slice().sort(function (a, b) { return b.changed - a.changed; });
+      var of = function (status) { return tasks.filter(function (k) { return k.status === status; }); };
+      var title = function (k) { return "#" + k.id + " " + k.title; };
+      var groups = [
+        ["Đang giao", STEP["new"][1], of("open").map(function (k) { return label(k.by) + " → " + (k.to ? label(k.to) : "ai rảnh") + ": " + title(k) + " · " + ago(k.changed); })],
+        ["Đã nhận", STEP.accepted[1], of("accepted").map(function (k) { return label(k.to) + " nhận của " + label(k.by) + ": " + title(k) + " · " + ago(k.changed); })],
+        ["Đang làm", STEP.doing[1], of("doing").map(function (k) { return label(k.to) + ": " + title(k) + " · " + ago(k.changed); }).concat(
+          data.agents.filter(function (a) { return a.project === room.name && a.state !== "offline" && a.doing; }).map(function (a) { return a.name + ": " + a.doing + (a.since ? " · " + ago(a.since) : ""); }))],
+        ["Xong", STEP.done[1], of("done").map(function (k) { return label(k.to || k.by) + ": " + title(k) + " · " + ago(k.changed); })]
+      ];
+      if (!room.left && groups.every(function (g) { return !g[2].length; })) return;
+      any = true;
+      var card = el("div", "card"), cols = el("div", "cols");
+      card.appendChild(el("b", "", room.name)); card.appendChild(el("div", "who", room.why));
+      if (room.left) card.appendChild(el("div", "warn", room.left));
+      groups.forEach(function (g) {
+        var col = el("div"), head = el("h4", "", g[0] + " (" + g[2].length + ")"); head.style.color = g[1]; col.appendChild(head);
+        g[2].slice(0, g[0] === "Xong" ? 5 : 8).forEach(function (text) { col.appendChild(el("div", "line", text)); });
+        if (g[2].length > (g[0] === "Xong" ? 5 : 8)) col.appendChild(el("div", "who", "còn nữa: bấm vào bảng việc trong phòng"));
+        cols.appendChild(col);
+      });
+      card.appendChild(cols); sheet.appendChild(card);
+    });
+    if (!any) sheet.appendChild(el("div", "card dim", "Chưa có việc nào để báo cáo."));
+  }
+
+  /* An agent that set, changed or cleared its `working` line says so over its desk. */
+  function hear() {
+    data.agents.forEach(function (a) {
+      var before = said.get(a.id);
+      said.set(a.id, a.doing);
+      if (before === undefined || before === a.doing || a.state === "offline") return;
+      if (a.doing) tell(a.id, a.project, "Đang làm: " + a.doing, STEP.doing[1]);
+      else tell(a.id, a.project, "Xong: " + before, STEP.done[1]);
+    });
+  }
+
   function sync() {
     build();
     if (document.hidden) return;
-    var key = data.revision + "|" + chosen() + "|" + $("office").clientWidth + "|" + data.agents.map(function (a) { return a.state + (data.now - a.seen < RECENT ? "r" : ""); }).join("");
+    var key = data.revision + "|" + chosen() + "|" + $("office").clientWidth + "|" + JSON.stringify(data.rooms || []) + data.agents.map(function (a) { return a.state + (data.now - a.seen < RECENT ? "r" : ""); }).join("");
     if (key !== signature || !rooms.length) { signature = key; layout(); }
+    hear();
+    writeReports();
     detail();
     if (!running) { running = true; loop(); }
   }
 
-  /* New messages, as they arrive. Equal routes share one letter. */
+  /* How one message is acted out: who walks where, or an announcement (no `to`). */
+  function act(m) {
+    var p = {msg: m, count: 1, to: m.to, text: m.text, tag: "", tint: ""};
+    if (m.kind !== "task" || !STEP[m.status]) return p;
+    var k = data.tasks.find(function (t) { return t.id === m.task && t.project === m.project; });
+    p.tag = STEP[m.status][0]; p.tint = STEP[m.status][1];
+    if (k) p.text = "#" + k.id + " " + k.title + (k.note && m.status !== "new" ? " — " + k.note : "");
+    var takes = m.status === "accepted" || (m.status === "doing" && k && k.accepted === m.at);
+    if (takes && k && k.shared) { p.to = "board:"; p.tag = STEP.accepted[0]; return p; }
+    if (!p.to && m.status !== "new" && k && k.to !== m.from) p.to = k.by === m.from ? k.to : k.by;
+    return p;
+  }
+
+  /* New messages, as they arrive. Equal routes share one letter; task steps stay apart. */
+
   function mail(list) {
     if (document.hidden || !running) return;
     list.forEach(function (m) {
+      var p = act(m);
+      /* Nobody to walk to: the agent reports from its desk. */
+      if (p.tag && (p.to === m.from || (!p.to && m.status !== "new"))) { tell(m.from, m.project, p.tag + ": " + p.text, p.tint); return; }
       if (m.from === m.to) return;
-      var same = pending.find(function (p) { return p.msg.from === m.from && p.msg.to === m.to && p.msg.project === m.project; });
-      if (same) { same.msg = m; same.count++; return; }
-      pending.push({msg: m, count: 1});
+      var same = !p.tag && pending.find(function (q) { return !q.tag && q.msg.from === m.from && q.msg.to === m.to && q.msg.project === m.project; });
+      if (same) { same.msg = m; same.text = m.text; same.count++; return; }
+      pending.push(p);
       if (pending.length > QUEUE) skipped += pending.shift().count;
     });
   }
 
   /* For tests: what is on screen. */
-  function stats() { return {rooms: rooms.map(function (r) { return {name: r.name, lit: r.lit, seated: r.seated.length, gone: r.gone}; }), walkers: walkers.length, shouts: shouts.length, pending: pending.length, running: running, nodes: document.getElementsByTagName("*").length}; }
+  function stats() { return {rooms: rooms.map(function (r) { return {name: r.name, lit: r.lit, why: r.why, left: r.left, seated: r.seated.length, gone: r.gone}; }), walkers: walkers.map(function (w) { return w.tag + ":" + w.msg.from + ">" + w.to; }), shouts: shouts.length, reports: reports.map(function (r) { return r.text; }), pending: pending.length, running: running, nodes: document.getElementsByTagName("*").length}; }
 
   return {sync: sync, mail: mail, halt: halt, close: close, stats: stats};
 })();

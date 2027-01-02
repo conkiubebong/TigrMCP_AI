@@ -21,6 +21,10 @@ call claim '{"paths":["src"]}' | has 'Claimed src'
 call inbox '{"wait_seconds":2}' | has 'No new messages'
 curl -s -m 5 -H 'X-Tigr: 1' -d '{"project":"smoke","text":"hello from the web"}' $url/api/say | has ok
 call inbox '{}' | has 'hello from the web'
+call task_create '{"title":"smoke task"}' | has 'Created task #1'
+call task_update '{"id":1,"status":"accepted"}' | has 'now accepted'
+curl -s -m 5 $url/api/state | has '"status":"accepted"'
+curl -s -m 5 $url/api/state | has '"rooms":\[{"project":"smoke","lit":2'
 curl -s -m 5 $url/ | has 'TigrMCP AI'
 curl -s -m 5 $url/ | has 'src="/office.js"'
 # The office script: served, valid, self-contained, and never builds HTML from text.

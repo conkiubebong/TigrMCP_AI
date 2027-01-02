@@ -181,7 +181,7 @@ function drawTalk() {
 function drawWork() {
   var board = $("board"); board.textContent = "";
   var grid = el("div", "board"); board.appendChild(grid);
-  [["open", "Chờ nhận"], ["doing", "Đang làm"], ["done", "Xong"], ["cancelled", "Đã huỷ"]].forEach(function (col) {
+  [["open", "Chờ nhận"], ["accepted", "Đã nhận"], ["doing", "Đang làm"],["done", "Xong"], ["cancelled", "Đã huỷ"]].forEach(function (col) {
     var box = el("div"); box.appendChild(el("h2", "", col[1])); grid.appendChild(box);
     mine(data.tasks).filter(function (t) { return t.status === col[0]; }).reverse().forEach(function (t) {
       var card = el("div", "card");
@@ -189,7 +189,7 @@ function drawWork() {
       card.appendChild(el("div", "who", t.project + " · " + label(t.by) + " giao cho " + (t.to ? label(t.to) : "ai rảnh")));
       card.appendChild(el("div", "", t.detail));
       card.appendChild(el("div", "dim", t.note));
-      if (t.status === "open" || t.status === "doing") { var b = el("button", "", "Huỷ"); b.onclick = function () { send("/api/task_update", {project:t.project, id:t.id, status:"cancelled"}); }; card.appendChild(b); }
+      if (t.status === "open" || t.status === "accepted" || t.status === "doing") { var b = el("button", "", "Huỷ"); b.onclick = function () { send("/api/task_update", {project:t.project, id:t.id, status:"cancelled"}); }; card.appendChild(b); }
       box.appendChild(card);
     });
   });

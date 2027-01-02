@@ -27,6 +27,8 @@ def round_trip(hub: Hub, i: int) -> int:
     call(hub, "s1", "release", "{}", now)
     call(hub, "s1", "task_create", "{\"title\":\"t\",\"detail\":\"d\"}", now)
     call(hub, "s1", "working", "{\"doing\":\"w\"}", now)
+    taken: str = "{\"id\":" + str(hub.next_task - 1) + ",\"status\":\"accepted\"}"
+    size += len(call(hub, "s2", "task_update", taken, now).body)
     size += len(call(hub, "s2", "status", "{\"project\":\"*\"}", now).body)
     size += len(handle_rpc(hub, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", "s1", "f", now).body)
     raw: list[u8] = "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}".encode_utf8z()
