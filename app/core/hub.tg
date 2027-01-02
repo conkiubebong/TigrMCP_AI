@@ -5,6 +5,8 @@ from app.core.jsonw import js_str, js_obj, js_list, js_s, js_i, js_b
 KEEP_MESSAGES: int = 600
 KEEP_TASKS: int = 300
 ONLINE_SECONDS: int = 180
+LETTERS: str = "abcdefghijklmnopqrstuvwxyz0123456789àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ"
+MARKS: list[int] = [768, 769, 770, 771, 774, 777, 795, 803]
 
 
 class Agent:
@@ -145,9 +147,11 @@ def resolve_agent(hub: Hub, project: str, who: str) -> str:
 
 
 def slug(text: str) -> str:
+    """An id from a name. Vietnamese letters stay, so "bình" and "binh" are two ids."""
     out: list[str] = []
     for ch in text.lower():
-        if ch in "abcdefghijklmnopqrstuvwxyz0123456789":
+        # The second test keeps the marks of a name typed decomposed (NFD), after a letter.
+        if ch in LETTERS or ord(ch) in MARKS and len(out) > 0 and out[len(out) - 1] != "-":
             out.append(ch)
         elif len(out) > 0 and out[len(out) - 1] != "-":
             out.append("-")

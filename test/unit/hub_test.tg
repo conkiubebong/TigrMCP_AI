@@ -79,6 +79,24 @@ def main() -> int:
     check("snapshot is json", parse_object(snapshot(again, now), 8000000, 8).error_code == 0)
     check("escaping", js_str("a\"b\\c\n\t" + chr(1)) == "\"a\\\"b\\\\c\\n\\t\\u0001\"")
 
+    viet: Hub = Hub()
+    call(viet, "v1", "hello", "{\"project\":\"demo\",\"name\":\"An Giao-Diện\"}", now)
+    call(viet, "v2", "hello", "{\"project\":\"demo\",\"name\":\"bình\"}", now)
+    call(viet, "v3", "hello", "{\"project\":\"demo\",\"name\":\"binh\"}", now)
+    call(viet, "v4", "hello", "{\"project\":\"demo\",\"name\":\"Đặng Ý\"}", now)
+    check("vietnamese ids", agent_of_session(viet, "v1") == "an-giao-diện" and agent_of_session(viet, "v4") == "đặng-ý")
+    check("marks keep names apart", agent_of_session(viet, "v2") == "bình" and agent_of_session(viet, "v3") == "binh")
+    call(viet, "v3", "say", "{\"to\":\"bình\",\"text\":\"chào\"}", now)
+    check("mail by vietnamese id", has_unread(viet, "bình") and not has_unread(viet, "an-giao-diện"))
+    call(viet, "v5", "hello", "{\"project\":\"demo\",\"name\":\"bi" + chr(768) + "nh\"}", now)
+    check("decomposed mark kept", agent_of_session(viet, "v5") == "bi" + chr(768) + "nh")
+
+    # An id saved by an older version (marks lost) stays with its agent.
+    old: Hub = Hub()
+    load_text(old, "{\"t\":\"a\",\"id\":\"an-giao-di-n\",\"name\":\"an-giao-diện\",\"client\":\"codex\",\"project\":\"demo\",\"doing\":\"\",\"session\":\"o1\",\"seen\":1,\"read\":0}\n")
+    call(old, "o2", "hello", "{\"project\":\"demo\",\"name\":\"an-giao-diện\"}", now)
+    check("saved id kept", len(old.agents) == 1 and agent_of_session(old, "o2") == "an-giao-di-n")
+
     ready: Request = parse_request(bytes_of("POST /mcp?x=1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\nContent-Length: 4\r\nMcp-Session-Id: abc\r\n\r\nđ{}"))
     check("request", ready.state == 1 and ready.path == "/mcp" and ready.query == "x=1" and ready.session == "abc" and ready.body == "đ{}")
     check("partial request", parse_request(bytes_of("POST /mcp HTTP/1.1\r\nContent-Length: 9\r\n\r\nab")).state == 0)
