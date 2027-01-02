@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  DAOMAI_VERSION: v0.2.56
+  DAOMAI_VERSION: v0.2.76
   JSON_VERSION: v0.4.5
 
 jobs:

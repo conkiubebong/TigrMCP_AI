@@ -6,6 +6,7 @@ from app.core.hub import Hub, find_agent, snapshot, save_text, post, add_task, d
 from app.core.mcp import Reply, handle_rpc, finish_wait, wait_over
 from app.core.http import Request, parse_request, response, private_ip, host_allowed, origin_allowed
 from app.features.web_page import PAGE
+from app.features.office_page import OFFICE_JS
 
 READ_TIMEOUT: int = 30
 MAX_CONNECTIONS: int = 200
@@ -109,6 +110,9 @@ def serve(server: Server, hub: Hub, conn: Connection, request: Request) -> None:
         return
     if request.method == "GET" and request.path == "/":
         answer(server, conn, 200, "text/html; charset=utf-8", PAGE, "")
+        return
+    if request.method == "GET" and request.path == "/office.js":
+        answer(server, conn, 200, "text/javascript; charset=utf-8", OFFICE_JS, "")
         return
     if not authorised(server, conn, request):
         answer(server, conn, 401, "text/plain", "token needed", "")

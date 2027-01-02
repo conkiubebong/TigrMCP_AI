@@ -55,6 +55,7 @@ form{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}form .wide{flex:1;min-w
 <header>
 <h1>Tigr<b>MCP</b> AI</h1>
 <button data-tab="over">Tổng quan</button>
+<button data-tab="office">🏢 Văn phòng</button>
 <button data-tab="talk">Trò chuyện</button>
 <button data-tab="work">Công việc</button>
 <button data-tab="log">Log</button>
@@ -63,6 +64,7 @@ form{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}form .wide{flex:1;min-w
 </header>
 <main>
 <section id="over"></section>
+<section id="office" hidden></section>
 <section id="talk" hidden>
 <div id="stage" class="card"></div>
 <div id="chat"></div>
@@ -74,6 +76,7 @@ form{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}form .wide{flex:1;min-w
 </section>
 <section id="log" hidden></section>
 </main>
+<script src="/office.js"></script>
 <script>
 "use strict";
 var data = {agents:[],messages:[],claims:[],tasks:[],now:0};
@@ -203,9 +206,11 @@ function draw() {
   var people = [["", "Mọi người"]].concat(mine(data.agents).map(function (a) { return [a.id, a.name + " (" + a.project + ")"]; }));
   options($("sayto"), people);
   options($("taskto"), [["", "Ai rảnh thì nhận"]].concat(people.slice(1)));
-  ["over", "talk", "work", "log"].forEach(function (id) { $(id).hidden = id !== tab; });
+  ["over", "office", "talk", "work", "log"].forEach(function (id) { $(id).hidden = id !== tab; });
   document.querySelectorAll("button[data-tab]").forEach(function (b) { b.classList.toggle("on", b.dataset.tab === tab); });
-  if (tab === "over") drawOver(); else if (tab === "talk") drawTalk(); else if (tab === "work") drawWork(); else drawLog();
+  document.querySelector("main").style.maxWidth = tab === "office" ? "1700px" : "";
+  if (tab !== "office") { Office.halt(); Office.close(); }
+  if (tab === "over") drawOver(); else if (tab === "office") Office.sync(); else if (tab === "talk") drawTalk(); else if (tab === "work") drawWork(); else drawLog();
 }
 var revision = 0, states = "";
 function poll(force) {
@@ -222,7 +227,8 @@ function poll(force) {
     var key = data.agents.map(function (a) { return a.state; }).join(",");
     var changed = force || data.revision !== revision || key !== states;
     revision = data.revision; states = key;
-    if (changed) draw();
+    if (changed) draw(); else if (tab === "office") Office.sync();
+    if (!first && tab === "office") Office.mail(mine(fresh));
     if (!first && tab === "talk" && drawn === chosen()) { queue = queue.concat(mine(fresh)); playNext(); }
     first = false;
   }).catch(function (e) { $("state").textContent = "Mất kết nối"; });

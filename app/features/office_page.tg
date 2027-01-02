@@ -1,0 +1,425 @@
+"""The office view of the dashboard: one room a project, one person an agent, mail carried by hand.
+
+Served as /office.js and drawn on a canvas, from the same /api/state as the other tabs. Text from
+agents only reaches `fillText` and `textContent`. The script has no backslashes, as in web_page."""
+
+OFFICE_JS: str = """"use strict";
+var Office = (function () {
+  var GAP = 24, DESK_W = 124, DESK_H = 122, HEAD = 78, FOOT = 34, TOP = 104;
+  var RECENT = 1800, RECENT_MAX = 6, WALKERS = 3, QUEUE = 40, SPEED = 300;
+  var cv, ctx, panel, tip, built = false, timer = 0, frame = 0, running = false;
+  var rooms = [], desks = new Map(), byProject = new Map(), hits = [], walkers = [], pending = [], shouts = [], notes = [];
+  var width = 0, height = 0, skipped = 0, open = null, openKey = "", signature = "";
+  var still = window.matchMedia("(prefers-reduced-motion: reduce)");
+  var FONT = "system-ui,'Segoe UI',sans-serif";
+
+  var CSS = "#office .bar{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:10px;font-size:12px}" +
+    "#office canvas{display:block;width:100%;border-radius:14px;background:#2a3042;touch-action:manipulation}" +
+    "#drawer{position:fixed;right:0;top:0;bottom:0;width:min(380px,92vw);overflow-y:auto;background:var(--card);border-left:1px solid var(--line);box-shadow:-8px 0 30px rgba(0,0,0,.35);padding:14px 16px;z-index:5;overflow-wrap:anywhere}" +
+    "#drawer h3{margin:16px 0 6px;font-size:12px;text-transform:uppercase;color:var(--dim)}" +
+    "#drawer .item{border-top:1px solid var(--line);padding:6px 0;white-space:pre-wrap}" +
+    "#drawer .link{cursor:pointer}#drawer .link:hover{color:var(--accent)}";
+
+  function build() {
+    if (built) return;
+    built = true;
+    var style = el("style", "", CSS); document.head.appendChild(style);
+    var root = $("office");
+    var bar = el("div", "bar dim");
+    ["Phòng sáng: có người đang làm", "Đèn mờ: đang trực hoặc rảnh", "Tối: không ai ở đó", "Bấm vào người, phòng, bảng việc để xem chi tiết"].forEach(function (t) { bar.appendChild(el("span", "", t)); });
+    tip = el("b", "", ""); bar.appendChild(tip);
+    cv = el("canvas"); cv.setAttribute("role", "img"); cv.setAttribute("aria-label", "Văn phòng của các AI: mỗi dự án một phòng");
+    panel = el("aside"); panel.id = "drawer"; panel.hidden = true;
+    root.appendChild(bar); root.appendChild(cv); root.appendChild(panel);
+    ctx = cv.getContext("2d");
+    cv.addEventListener("click", function (e) { var h = hit(e); if (h) show(h.kind, h.key); else close(); });
+    cv.addEventListener("mousemove", function (e) { cv.style.cursor = hit(e) ? "pointer" : "default"; });
+    window.addEventListener("resize", function () { if (running) { layout(); paint(performance.now()); } });
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape") close(); });
+    document.addEventListener("visibilitychange", function () { if (document.hidden) halt(); else if (tab === "office") sync(); });
+  }
+
+  function at(e) { var r = cv.getBoundingClientRect(); return {x: e.clientX - r.left, y: e.clientY - r.top}; }
+  function hit(e) { var p = at(e); return hits.find(function (h) { return p.x >= h.x && p.x <= h.x + h.w && p.y >= h.y && p.y <= h.y + h.h; }); }
+
+  function group(list) { var m = new Map(); list.forEach(function (x) { if (!m.has(x.project)) m.set(x.project, []); m.get(x.project).push(x); }); return m; }
+
+  /* Where every room and desk is. People keep their places: desks are ordered by id. */
+  function layout() {
+    var agents = group(data.agents), claims = group(data.claims), tasks = group(data.tasks);
+    var list = projects().filter(function (p) { return !chosen() || p === chosen(); }).map(function (p) {
+      var people = agents.get(p) || [];
+      var online = people.filter(function (a) { return a.state !== "offline"; });
+      var recent = people.filter(function (a) { return a.state === "offline" && data.now - a.seen < RECENT; }).sort(function (a, b) { return b.seen - a.seen; }).slice(0, RECENT_MAX);
+      var seated = online.concat(recent).sort(function (a, b) { return a.id < b.id ? -1 : 1; });
+      var busy = online.filter(function (a) { return a.state === "busy"; }).length;
+      var ready = online.filter(function (a) { return a.state === "ready"; }).length;
+      return {name: p, seated: seated, online: online.length, busy: busy, ready: ready, gone: people.length - seated.length, claims: claims.get(p) || [], tasks: tasks.get(p) || [], lit: busy ? 2 : online.length ? 1 : 0};
+    });
+    list.sort(function (a, b) { return (b.lit - a.lit) || (b.seated.length - a.seated.length) || (a.name < b.name ? -1 : 1); });
+
+    width = Math.max(320, $("office").clientWidth);
+    var cols = Math.max(1, Math.floor((width - GAP) / (372 + GAP)));
+    cols = Math.min(cols, Math.max(1, list.length));
+    var roomW = Math.min(540, Math.floor((width - GAP * (cols + 1)) / cols));
+    var left = Math.floor((width - cols * roomW - (cols - 1) * GAP) / 2);
+    var tall = [], i; for (i = 0; i < cols; i++) tall.push(TOP + GAP);
+    rooms = []; desks = new Map(); byProject = new Map(); hits = [];
+    var boards = [], people = [], extras = [];
+    list.forEach(function (room) {
+      var perRow = Math.max(2, Math.floor((roomW - 16) / DESK_W)), rows = Math.ceil(room.seated.length / perRow);
+      var c = 0; for (i = 1; i < cols; i++) if (tall[i] < tall[c]) c = i;
+      room.x = left + c * (roomW + GAP); room.y = tall[c]; room.w = roomW;
+      room.h = HEAD + rows * DESK_H + FOOT + (rows ? 0 : 8);
+      tall[c] += room.h + GAP;
+      var colW = roomW / perRow;
+      room.seated.forEach(function (a, n) {
+        var d = {id: a.id, agent: a, room: room, x: room.x + colW * (n % perRow + .5), y: room.y + HEAD + Math.floor(n / perRow) * DESK_H + 62, col: colW};
+        d.aisle = d.y + 48; desks.set(a.id, d);
+        people.push({kind: "agent", key: a.id, x: d.x - 52, y: d.y - 56, w: 104, h: 100});
+      });
+      boards.push({kind: "board", key: room.name, x: room.x + room.w - 112, y: room.y + 8, w: 104, h: 58});
+      if (room.claims.length) extras.push({kind: "room", key: room.name, x: room.x + 8, y: room.y + room.h - 28, w: room.w - 16, h: 24});
+      rooms.push(room); byProject.set(room.name, room);
+    });
+    height = Math.max.apply(null, tall.concat([TOP + 120]));
+    var desk = {id: "user", room: null, x: width / 2, y: 68, col: DESK_W}; desk.aisle = desk.y + 38; desks.set("user", desk);
+    people.push({kind: "agent", key: "user", x: desk.x - 60, y: 8, w: 120, h: 94});
+    hits = people.concat(boards, extras, rooms.map(function (r) { return {kind: "room", key: r.name, x: r.x, y: r.y, w: r.w, h: r.h}; }));
+
+    var dpr = Math.min(2, window.devicePixelRatio || 1); if (height * dpr > 8000) dpr = 1;
+    var w = Math.round(width * dpr), h = Math.round(height * dpr);
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; cv.style.height = height + "px"; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  /* ---------- drawing ---------- */
+  function box(x, y, w, h, r, fill) { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h); ctx.fillStyle = fill; ctx.fill(); }
+  function circle(x, y, r, fill) { ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fillStyle = fill; ctx.fill(); }
+  function line(x1, y1, x2, y2, stroke, w) { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.strokeStyle = stroke; ctx.lineWidth = w || 1; ctx.stroke(); }
+  function cut(text, max) {
+    var s = String(text || "").split(String.fromCharCode(10)).join(" ").slice(0, 160);
+    if (ctx.measureText(s).width <= max) return s;
+    var chars = Array.from(s);
+    while (chars.length && ctx.measureText(chars.join("") + "…").width > max) chars.pop();
+    return chars.join("") + "…";
+  }
+  function words(text, x, y, size, fill, max, align, bold) {
+    ctx.font = (bold ? "600 " : "") + size + "px " + FONT; ctx.fillStyle = fill; ctx.textAlign = align || "left"; ctx.textBaseline = "alphabetic";
+    ctx.fillText(cut(text, max), x, y);
+  }
+  function seed(id) { var n = 7; for (var i = 0; i < id.length; i++) n = (n * 31 + id.charCodeAt(i)) % 100003; return n; }
+
+  /* A person: head, hair, body. `y` is the bottom of the torso. */
+  function person(x, y, id, bob) {
+    var n = seed(id), skin = ["#f1c7a3", "#d9a06f", "#a8714a", "#f7d7bd"][n % 4], hair = ["#2b2118", "#5a3a22", "#1d1d24", "#8a5a2b", "#b9b3ad"][n % 5];
+    var shirt = id === "user" ? "#6c5ce7" : color(id);
+    box(x - 14, y - 28 + bob, 28, 28 - bob, [12, 12, 3, 3], shirt);
+    circle(x, y - 39 + bob, 11, skin);
+    ctx.beginPath(); ctx.arc(x, y - 41 + bob, 11.5, Math.PI, 2 * Math.PI); ctx.fillStyle = hair; ctx.fill();
+    if (n % 2) box(x - 12, y - 43 + bob, 5, 14, 2, hair);
+    circle(x - 4, y - 38 + bob, 1.4, "#222"); circle(x + 4, y - 38 + bob, 1.4, "#222");
+  }
+
+  function envelope(x, y, count, kind) {
+    var flap = kind === "question" ? "#f5a623" : kind === "answer" ? "#2ecc71" : kind === "task" ? "#ff5a5f" : "#5b8def";
+    box(x - 11, y - 8, 22, 15, 2, "#fff");
+    ctx.beginPath(); ctx.moveTo(x - 11, y - 8); ctx.lineTo(x, y + 1); ctx.lineTo(x + 11, y - 8); ctx.strokeStyle = flap; ctx.lineWidth = 2.5; ctx.stroke();
+    if (count > 1) { circle(x + 11, y - 9, 8, flap); words(count > 99 ? "99" : String(count), x + 11, y - 6, 9, "#fff", 16, "center", true); }
+  }
+
+  function bubble(x, y, text, w) {
+    ctx.font = "12px " + FONT;
+    var s = cut(text, w || 190), bw = ctx.measureText(s).width + 16;
+    var left = Math.max(4, Math.min(width - bw - 4, x - bw / 2));
+    box(left, y - 20, bw, 22, 8, "#fff");
+    ctx.beginPath(); ctx.moveTo(x - 5, y + 1); ctx.lineTo(x, y + 8); ctx.lineTo(x + 5, y + 1); ctx.fillStyle = "#fff"; ctx.fill();
+    words(s, left + 8, y - 5, 12, "#1b1e27", bw);
+  }
+
+  function desk(d, t, away) {
+    var a = d.agent, x = d.x, y = d.y, id = a ? a.id : "user", state = a ? a.state : "idle", lit = d.room ? d.room.lit : 2;
+    var on = state !== "offline", busy = state === "busy", phase = seed(id) % 1000, ink = lit ? "#2b2f3d" : "#aab1c4", faint = lit ? "#62687a" : "#6d748a";
+    var empty = !on || away;
+    box(x - 16, y - 38 + (empty ? 6 : 0), 32, 34, [8, 8, 2, 2], lit ? "#59607a" : "#343b52");
+    if (!empty) {
+      var bob = busy ? Math.sin((t + phase) / 130) * .7 : Math.sin((t + phase) / 700) * 1.2;
+      person(x, y, id, bob);
+    }
+    if (on) { ctx.beginPath(); ctx.moveTo(x - 38, y - 24); ctx.lineTo(x - 56, y); ctx.lineTo(x - 22, y); ctx.fillStyle = "rgba(255,214,102,.38)"; ctx.fill(); }
+    line(x - 38, y, x - 38, y - 22, faint, 2); box(x - 45, y - 29, 15, 8, [6, 6, 1, 1], on ? "#ffd666" : "#565d73");
+    box(x - 50, y, 100, 8, 2, lit ? "#a8703f" : "#4d3a31"); box(x - 46, y + 8, 5, 14, 1, lit ? "#7a5030" : "#382a25"); box(x + 41, y + 8, 5, 14, 1, lit ? "#7a5030" : "#382a25");
+    box(x + 17, y - 27, 32, 22, 2, "#20232e"); line(x + 33, y - 5, x + 33, y, "#20232e", 4);
+    var screen = !on ? "#12141b" : busy ? "#0f2f52" : "#2a3a55";
+    if (busy) { ctx.save(); ctx.shadowColor = "#4aa8ff"; ctx.shadowBlur = 14; box(x + 19, y - 25, 28, 18, 1, screen); ctx.restore(); } else box(x + 19, y - 25, 28, 18, 1, screen);
+    if (busy) for (var i = 0; i < 4; i++) { var len = 6 + ((Math.floor((t + phase) / 260) + i * 7) * 5) % 18; line(x + 22, y - 22 + i * 4, x + 22 + len, y - 22 + i * 4, i % 2 ? "#7ee2a8" : "#8ec9ff", 1.5); }
+    if (!empty && busy) {
+      box(x - 14, y - 3, 26, 3, 1, "#3c4153");
+      var k = Math.floor((t + phase) / 140) % 2;
+      circle(x - 9, y - 4 - k * 3, 3.2, "#f1c7a3"); circle(x + 7, y - 4 - (1 - k) * 3, 3.2, "#f1c7a3");
+    }
+    if (!empty && state === "ready") {
+      box(x - 14, y - 12, 10, 12, 2, "#fff"); ctx.beginPath(); ctx.arc(x - 3, y - 7, 3, -1.5, 1.5); ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.stroke();
+      for (var s = 0; s < 2; s++) { var rise = ((t + phase + s * 700) % 1400) / 1400; circle(x - 11 + s * 4 + Math.sin(rise * 6) * 2, y - 15 - rise * 14, 1.6, "rgba(120,130,150," + (.8 - rise * .8) + ")"); }
+    }
+    if (!a) return;
+    var held = d.room.claims.filter(function (c) { return c.agent === a.id; }).length;
+    if (held) {
+      for (var f = 0; f < Math.min(held, 5); f++) box(x - 33 + (f % 2) * 2, y - 5 - f * 4, 17, 4, 1, ["#f5a623", "#5b8def", "#2ecc71", "#ff5a5f", "#b57edc"][f]);
+      words("×" + held, x - 24, y - 8 - Math.min(held, 5) * 4, 10, ink, 30, "center", true);
+    }
+    if (d.room.tasks.some(function (k) { return k.status === "doing" && k.to === a.id; })) { box(x + 40, y - 34, 11, 11, 1, "#ffe26a"); line(x + 42, y - 30, x + 49, y - 30, "#8a7420", 1); line(x + 42, y - 27, x + 47, y - 27, "#8a7420", 1); }
+    ctx.font = "600 12px " + FONT;
+    var name = cut(a.name, d.col - 24), dot = x - ctx.measureText(name).width / 2 - 4;
+    circle(dot, y + 31, 3.5, state === "busy" ? "#f5a623" : state === "ready" ? "#2ecc71" : state === "idle" ? "#5b8def" : "#6d748a");
+    words(name, x + 4, y + 35, 12, ink, d.col - 16, "center", true);
+    words(!on ? "ngoại tuyến" : away ? "đang đi đưa thư" : a.doing || stateText(state), x, y + 48, 10, faint, d.col - 10, "center");
+  }
+
+  function board(room) {
+    var x = room.x + room.w - 112, y = room.y + 8;
+    box(x, y, 104, 58, 4, "#8d6e4b"); box(x + 3, y + 3, 98, 52, 2, room.lit ? "#f7f4ea" : "#4a5068");
+    [["open", "chờ", "#ff8f92"], ["doing", "làm", "#ffe26a"], ["done", "xong", "#8fe3ae"]].forEach(function (col, i) {
+      var list = room.tasks.filter(function (k) { return k.status === col[0]; }), cx = x + 5 + i * 32;
+      words(col[1] + " " + (list.length > 99 ? "99+" : list.length), cx + 15, y + 14, 9, room.lit ? "#333" : "#d5d9e6", 32, "center", true);
+      for (var n = 0; n < Math.min(list.length, 6); n++) box(cx + 3 + (n % 2) * 13, y + 19 + Math.floor(n / 2) * 11, 11, 9, 1, col[2]);
+    });
+  }
+
+  function drawRoom(room, t, away) {
+    var x = room.x, y = room.y, w = room.w, h = room.h, lit = room.lit;
+    box(x - 4, y - 4, w + 8, h + 8, 12, lit === 2 ? "#ffd666" : lit ? "#7d859e" : "#3a415a");
+    box(x, y, w, h, 9, lit === 2 ? "#fff1cf" : lit ? "#cfccc4" : "#181d2c");
+    ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+    for (var fx = x + 34; fx < x + w; fx += 34) line(fx, y + HEAD - 8, fx, y + h, lit ? "rgba(90,60,20,.07)" : "rgba(255,255,255,.025)");
+    for (var l = 1; l <= 2; l++) {
+      var lx = x + w * l / 3;
+      box(lx - 16, y, 32, 5, [0, 0, 4, 4], lit === 2 ? "#fffbe6" : lit ? "#eceadf" : "#333a50");
+      if (lit === 2) { var g = ctx.createRadialGradient(lx, y + 4, 4, lx, y + 4, 150); g.addColorStop(0, "rgba(255,236,150,.75)"); g.addColorStop(1, "rgba(255,236,150,0)"); ctx.fillStyle = g; ctx.fillRect(lx - 150, y, 300, 160); }
+    }
+    ctx.restore();
+    var ink = lit ? "#232735" : "#c3c9da", faint = lit ? "#5d6376" : "#7b839c";
+    words(room.name, x + 12, y + 30, 16, ink, w - 136, "left", true);
+    var count = room.online ? room.busy + " đang làm · " + room.ready + " đang trực · " + (room.online - room.busy - room.ready) + " rảnh" : "không ai ở đây";
+    words(count, x + 12, y + 49, 11, faint, w - 132);
+    board(room);
+    room.seated.forEach(function (a) { desk(desks.get(a.id), t, away.has(a.id)); });
+    box(x - 4, y + h - 40, 5, 32, 1, "#2a3042");
+    var foot = [];
+    if (room.claims.length) foot.push("🗄 " + room.claims.length + " file đang giữ");
+    if (room.gone) foot.push("🧥 " + room.gone + " người đã về");
+    words(foot.join("    "), x + 14, y + h - 11, 12, faint, w - 24);
+  }
+
+  /* The way from one desk to another: along the aisle, the corridors, the other aisle. */
+  function route(a, b) {
+    var pts = [[a.x, a.y], [a.x, a.aisle]], side = a.x <= b.x ? -1 : 1;
+    if (a.room && a.room === b.room) {
+      var gut = b.x + side * b.col / 2;
+      pts.push([gut, a.aisle], [gut, b.aisle]);
+    } else {
+      var ax = a.room ? a.room.x - GAP / 2 : a.x, bx = b.room ? b.room.x - GAP / 2 : b.x;
+      var hy = b.room ? b.room.y - GAP / 2 : TOP + GAP / 2;
+      if (a.room) pts.push([ax, a.aisle]); else pts.push([ax, TOP + GAP / 2]);
+      pts.push([ax, hy], [bx, hy]);
+      if (b.room) pts.push([bx, b.aisle]);
+      side = b.room ? -1 : side;
+    }
+    pts.push([b.x + side * Math.min(40, b.col / 2 - 12), b.aisle]);
+    return pts;
+  }
+  function length(pts) { var n = 0; for (var i = 1; i < pts.length; i++) n += Math.abs(pts[i][0] - pts[i - 1][0]) + Math.abs(pts[i][1] - pts[i - 1][1]); return n; }
+  function along(pts, share) {
+    var left = length(pts) * share;
+    for (var i = 1; i < pts.length; i++) {
+      var dx = pts[i][0] - pts[i - 1][0], dy = pts[i][1] - pts[i - 1][1], d = Math.abs(dx) + Math.abs(dy);
+      if (left <= d && d > 0) return {x: pts[i - 1][0] + dx * left / d, y: pts[i - 1][1] + dy * left / d};
+      left -= d;
+    }
+    return {x: pts[pts.length - 1][0], y: pts[pts.length - 1][1]};
+  }
+
+  /* Desk of an agent, or the door of its room if it has none on screen. */
+  function spot(id, project) {
+    var d = desks.get(id);
+    if (d) return d;
+    var a = agent(id), room = byProject.get(a ? a.project : project);
+    if (!room) return desks.get("user");
+    return {id: id, room: room, x: room.x + 24, y: room.y + room.h - 16, aisle: room.y + room.h - 16, col: 40, door: true};
+  }
+
+  function walker(w, now) {
+    var a = spot(w.msg.from, w.msg.project), b = spot(w.msg.to, w.msg.project), pts = route(a, b);
+    if (!w.go) w.go = Math.max(700, Math.min(2800, length(pts) / SPEED * 1000)) / w.speed;
+    var age = now - w.start, hand = 1100 / w.speed, p, carrying = true;
+    if (age < w.go) p = along(pts, age / w.go);
+    else if (age < w.go + hand) p = along(pts, 1);
+    else { p = along(pts, Math.max(0, 1 - (age - w.go - hand) / w.go)); carrying = false; }
+    var handing = age >= w.go && age < w.go + hand, moving = !handing;
+    var step = moving ? Math.sin(now / 70) * 5 : 0, x = p.x, y = p.y;
+    ctx.beginPath(); ctx.ellipse(x, y + 12, 14, 4, 0, 0, 7); ctx.fillStyle = "rgba(0,0,0,.25)"; ctx.fill();
+    line(x - 5, y - 2, x - 5 - step, y + 11, "#262a38", 5); line(x + 5, y - 2, x + 5 + step, y + 11, "#262a38", 5);
+    person(x, y, w.msg.from, moving ? Math.abs(step) * -.25 : 0);
+    if (carrying) envelope(x + 13, y - 14 - (handing ? 8 : 0), w.count, w.msg.kind);
+    ctx.font = "600 11px " + FONT;
+    var name = cut(label(w.msg.from) + " → " + label(w.msg.to), 170), half = ctx.measureText(name).width / 2 + 6;
+    box(x - half, y + 15, half * 2, 16, 8, "rgba(20,23,34,.88)"); words(name, x, y + 27, 11, "#fff", 180, "center", true);
+    if (handing) bubble(x, y - 58, w.msg.text, 220);
+    return age < w.go * 2 + hand;
+  }
+
+  function shout(s, now) {
+    var from = spot(s.msg.from, s.msg.project), room = byProject.get(s.msg.project), age = now - s.start;
+    for (var i = 0; i < 3; i++) {
+      var r = ((age / 900 + i / 3) % 1);
+      ctx.beginPath(); ctx.arc(from.x, from.y - 34, 14 + r * 90, 0, 7); ctx.strokeStyle = "rgba(255,90,95," + (1 - r) + ")"; ctx.lineWidth = 2.5; ctx.stroke();
+    }
+    words("📢", from.x + 22, from.y - 48, 20, "#000", 40, "center");
+    if (room) {
+      box(room.x + 8, room.y + 56, room.w - 16, 22, 6, "#ff5a5f");
+      words("📢 " + label(s.msg.from) + (s.count > 1 ? " (" + s.count + " tin)" : "") + ": " + s.msg.text, room.x + 16, room.y + 71, 12, "#fff", room.w - 32, "left", true);
+      room.seated.forEach(function (a) { var d = desks.get(a.id); if (a.id !== s.msg.from && a.state !== "offline") words("!", d.x + 14, d.y - 46 + Math.sin(now / 110) * 2, 16, "#e5383b", 20, "center", true); });
+    } else bubble(from.x, from.y - 58, s.msg.text, 240);
+    return age < 3200 / s.speed;
+  }
+
+  function reception(t, away) {
+    box(GAP / 2, 8, width - GAP, TOP - 16, 10, "#3b4260");
+    words("Sảnh lễ tân", GAP / 2 + 14, 30, 14, "#fff", 140, "left", true);
+    var online = data.agents.filter(function (a) { return a.state !== "offline"; }).length;
+    words(online + " AI đang ở văn phòng", GAP / 2 + 14, 50, 11, "#c3c9da", Math.max(60, width / 2 - 100));
+    var d = desks.get("user");
+    desk(d, t, away.has("user"));
+    words("Bạn", d.x + 70, d.y - 4, 12, "#fff", 60, "left", true);
+  }
+
+  function paint(now) {
+    if (!ctx) return;
+    var t = still.matches ? 0 : now;
+    var r = cv.getBoundingClientRect(), top = Math.max(0, -r.top) - 40, bottom = Math.min(height, window.innerHeight - r.top) + 40;
+    ctx.clearRect(0, 0, width, height);
+    var away = new Set(); walkers.forEach(function (w) { away.add(w.msg.from); });
+    if (top < TOP) reception(t, away);
+    rooms.forEach(function (room) { if (room.y < bottom && room.y + room.h > top) drawRoom(room, t, away); });
+    if (!rooms.length) words("Chưa có AI nào vào. Thêm MCP vào Claude Code hoặc Codex rồi bảo nó gọi hello.", width / 2, TOP + 60, 13, "#fff", width - 40, "center");
+    walkers = walkers.filter(function (w) { return walker(w, now); });
+    shouts = shouts.filter(function (s) { return shout(s, now); });
+    notes = notes.filter(function (n) { var b = spot(n.msg.to, n.msg.project); envelope(b.x - 20, b.y - 50, n.count, n.msg.kind); bubble(b.x, b.y - 66, label(n.msg.from) + ": " + n.msg.text, 220); return now < n.until; });
+  }
+
+  /* Starts what can start; the rest waits its turn. */
+  function next(now) {
+    var speed = pending.length > 6 ? 2 : 1;
+    for (var i = 0; i < pending.length; i++) {
+      var p = pending[i], m = p.msg;
+      if (still.matches) { if (notes.length >= WALKERS) break; notes.push({msg: m, count: p.count, until: now + 3000}); }
+      else if (!m.to) {
+        if (shouts.some(function (s) { return s.msg.project === m.project; }) || walkers.some(function (w) { return w.msg.from === m.from; })) continue;
+        shouts.push({msg: m, count: p.count, start: now, speed: speed});
+      } else {
+        var occupied = function (x) { return x.msg.from === m.from; };
+        if (walkers.length >= WALKERS || walkers.some(occupied) || shouts.some(occupied)) continue;
+        walkers.push({msg: m, count: p.count, start: now, speed: speed, go: 0});
+      }
+      pending.splice(i, 1); i--;
+    }
+    var left = pending.reduce(function (n, p) { return n + p.count; }, 0);
+    var note = (left ? "📬 " + left + " thư đang chờ" : "") + (skipped ? " · bỏ qua " + skipped + " thư cũ (xem tab Log)" : "");
+    if (tip.textContent !== note) tip.textContent = note;
+  }
+
+  function loop() {
+    timer = 0;
+    if (!running) return;
+    if (tab !== "office" || document.hidden) { halt(); return; }
+    var now = performance.now();
+    next(now); paint(now);
+    var moving = walkers.length || shouts.length;
+    timer = setTimeout(function () { timer = 0; frame = requestAnimationFrame(loop); }, moving ? 16 : still.matches ? 500 : 90);
+  }
+
+  function halt() { running = false; clearTimeout(timer); cancelAnimationFrame(frame); timer = 0; walkers = []; shouts = []; notes = []; pending = []; skipped = 0; }
+
+  /* ---------- detail drawer ---------- */
+  function close() { open = null; openKey = ""; if (panel) panel.hidden = true; }
+  function show(kind, key) { open = {kind: kind, key: key}; openKey = ""; detail(); }
+  function section(title, items) {
+    if (!items.length) return;
+    panel.appendChild(el("h3", "", title + " (" + items.length + ")"));
+    items.slice(0, 80).forEach(function (it) {
+      var row = el("div", "item" + (it.go ? " link" : ""), it.text);
+      if (it.go) { row.tabIndex = 0; row.onclick = it.go; row.onkeydown = function (e) { if (e.key === "Enter") it.go(); }; }
+      panel.appendChild(row);
+    });
+    if (items.length > 80) panel.appendChild(el("div", "dim", "và " + (items.length - 80) + " mục nữa"));
+  }
+  function claimItem(c) { return {text: "🔒 " + c.path + " — " + label(c.agent) + " · " + ago(c.at) + (c.note ? " · " + c.note : "")}; }
+  function taskItem(k) { return {text: "#" + k.id + " [" + k.status + "] " + k.title + " — " + (k.to ? label(k.to) : "ai rảnh") + (k.detail ? String.fromCharCode(10) + k.detail : "") + (k.note ? String.fromCharCode(10) + "↳ " + k.note : "")}; }
+  function mailItem(m) { return {text: label(m.from) + " → " + label(m.to) + " · " + ago(m.at) + String.fromCharCode(10) + m.text}; }
+  function detail() {
+    if (!open) return;
+    var key = open.kind + open.key + data.revision + "/" + data.agents.map(function (a) { return a.state; }).join("");
+    if (key === openKey) return;
+    openKey = key;
+    var scroll = panel.scrollTop;
+    panel.textContent = ""; panel.hidden = false;
+    var b = el("button", "", "Đóng"); b.onclick = close; panel.appendChild(b);
+    var mail = data.messages.filter(function (m) { return m.kind !== "system"; });
+    if (open.kind === "agent") {
+      var a = agent(open.key), id = open.key;
+      panel.appendChild(el("h2", "", label(id)));
+      if (a) {
+        panel.appendChild(el("span", "pill " + a.state, stateText(a.state)));
+        panel.appendChild(el("div", "who", a.client + " · " + a.id + " · phòng " + a.project + " · thấy " + ago(a.seen)));
+        if (a.doing) panel.appendChild(el("div", "item", a.doing));
+        section("Đang giữ", data.claims.filter(function (c) { return c.agent === id; }).map(claimItem));
+        section("Việc", data.tasks.filter(function (k) { return k.to === id || k.by === id; }).reverse().map(taskItem));
+      }
+      section("Thư gần đây", mail.filter(function (m) { return m.from === id || m.to === id; }).slice(-12).reverse().map(mailItem));
+    } else {
+      var p = open.key, here = function (x) { return x.project === p; };
+      panel.appendChild(el("h2", "", (open.kind === "board" ? "Bảng việc " : "Phòng ") + p));
+      var tasks = data.tasks.filter(here).reverse();
+      if (open.kind === "board") {
+        [["doing", "Đang làm"], ["open", "Chờ nhận"], ["done", "Xong"], ["cancelled", "Đã huỷ"]].forEach(function (s) { section(s[1], tasks.filter(function (k) { return k.status === s[0]; }).map(taskItem)); });
+        if (!tasks.length) panel.appendChild(el("div", "item dim", "Chưa có việc nào."));
+      } else {
+        var people = data.agents.filter(here).sort(function (x, y) { return y.seen - x.seen; });
+        var person = function (a) { return {text: a.name + " · " + stateText(a.state) + " · " + ago(a.seen) + (a.doing ? String.fromCharCode(10) + a.doing : ""), go: function () { show("agent", a.id); }}; };
+        section("Đang ở đây", people.filter(function (a) { return a.state !== "offline"; }).map(person));
+        section("Đã về", people.filter(function (a) { return a.state === "offline"; }).map(person));
+        section("File đang giữ", data.claims.filter(here).map(claimItem));
+        section("Việc chưa xong", tasks.filter(function (k) { return k.status === "open" || k.status === "doing"; }).map(taskItem));
+        section("Thư gần đây", mail.filter(here).slice(-8).reverse().map(mailItem));
+      }
+    }
+    panel.scrollTop = scroll;
+  }
+
+  function sync() {
+    build();
+    if (document.hidden) return;
+    var key = data.revision + "|" + chosen() + "|" + $("office").clientWidth + "|" + data.agents.map(function (a) { return a.state + (data.now - a.seen < RECENT ? "r" : ""); }).join("");
+    if (key !== signature || !rooms.length) { signature = key; layout(); }
+    detail();
+    if (!running) { running = true; loop(); }
+  }
+
+  /* New messages, as they arrive. Equal routes share one letter. */
+  function mail(list) {
+    if (document.hidden || !running) return;
+    list.forEach(function (m) {
+      if (m.from === m.to) return;
+      var same = pending.find(function (p) { return p.msg.from === m.from && p.msg.to === m.to && p.msg.project === m.project; });
+      if (same) { same.msg = m; same.count++; return; }
+      pending.push({msg: m, count: 1});
+      if (pending.length > QUEUE) skipped += pending.shift().count;
+    });
+  }
+
+  /* For tests: what is on screen. */
+  function stats() { return {rooms: rooms.map(function (r) { return {name: r.name, lit: r.lit, seated: r.seated.length, gone: r.gone}; }), walkers: walkers.length, shouts: shouts.length, pending: pending.length, running: running, nodes: document.getElementsByTagName("*").length}; }
+
+  return {sync: sync, mail: mail, halt: halt, close: close, stats: stats};
+})();
+"""

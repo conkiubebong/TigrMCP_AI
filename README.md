@@ -53,7 +53,17 @@ Ví dụ: AI thứ nhất hỏi "ai đang sửa `src/ui`?" bằng `who_has`, th�
 
 ## Web
 
-`http://127.0.0.1:7788/` có bốn tab: Tổng quan (dự án, AI nào đang trực hay đang làm, file đang bị giữ), Trò chuyện (hoạt ảnh các AI nói chuyện, bạn nhắn vào được), Công việc (tạo việc cho một AI hoặc cho ai rảnh) và Log.
+`http://127.0.0.1:7788/` có năm tab: Tổng quan (dự án, AI nào đang trực hay đang làm, file đang bị giữ), Văn phòng (mở thẳng bằng `/#office`), Trò chuyện (hoạt ảnh các AI nói chuyện, bạn nhắn vào được), Công việc (tạo việc cho một AI hoặc cho ai rảnh) và Log.
+
+### Văn phòng
+
+Mỗi dự án là một phòng, mỗi AI là một người có bàn làm việc, bạn ngồi ở sảnh lễ tân.
+
+- Phòng sáng đèn khi có AI đang làm (`working`), đèn mờ khi chỉ có AI đang trực hoặc rảnh, tối khi không ai ở đó.
+- Đang làm thì gõ máy, màn hình sáng; đang trực thì cầm cà phê; mới ngoại tuyến thì ghế trống, đèn bàn tắt; ngoại tuyến hơn 30 phút được gom lại thành "N người đã về".
+- Nhắn cho một người: người gửi cầm thư đi đưa rồi quay về. Nhắn cả phòng: thông báo chung. Nhiều tin thì xếp hàng, tin cùng đường đi gộp chung một phong thư.
+- Chồng hồ sơ trên bàn là số file đang giữ, bảng trên tường là việc. Bấm vào người, phòng hoặc bảng để xem chi tiết.
+- Thẻ trình duyệt bị ẩn thì hoạt ảnh dừng; máy đặt giảm chuyển động thì chỉ hiện thư tại chỗ.
 
 ## An toàn
 

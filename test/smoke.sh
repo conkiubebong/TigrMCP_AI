@@ -22,6 +22,17 @@ call inbox '{"wait_seconds":2}' | has 'No new messages'
 curl -s -m 5 -H 'X-Tigr: 1' -d '{"project":"smoke","text":"hello from the web"}' $url/api/say | has ok
 call inbox '{}' | has 'hello from the web'
 curl -s -m 5 $url/ | has 'TigrMCP AI'
+curl -s -m 5 $url/ | has 'src="/office.js"'
+# The office script: served, valid, self-contained, and never builds HTML from text.
+curl -s -m 5 -D "$dir/office.head" -o "$dir/office.js" $url/office.js
+grep -qi '^content-type: text/javascript' "$dir/office.head"
+grep -q 'var Office' "$dir/office.js"
+if grep -Eq 'innerHTML|insertAdjacentHTML|document\.write|eval\(|https?://' "$dir/office.js"; then echo "office.js: unsafe or outside resource"; exit 1; fi
+if command -v node >/dev/null; then
+  node --check "$dir/office.js"
+  curl -s -m 5 $url/ | sed -n '/^<script>$/,/^<\/script>$/p' | sed '1d;$d' > "$dir/page.js"
+  node --check "$dir/page.js"
+fi
 test "$(curl -s -m 5 -o /dev/null -w '%{http_code}' $url/mcp)" = 405
 # Memory of the running server must settle: the same requests again must not grow it.
 if ps -o rss= -p $pid >/dev/null 2>&1; then
